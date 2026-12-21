@@ -88,6 +88,10 @@ def check_ssl(host, port=443, timeout=10):
             with ctx.wrap_socket(sock, server_hostname=host) as s:
                 cert, cipher, proto = s.getpeercert(), s.cipher(), s.version()
     except ssl.SSLCertVerificationError as e:
+        # Inspection-only fallback: this command's job is to report on the
+        # certificate itself, including a broken one. Nothing from the peer
+        # is trusted or acted on, and the failure is returned verbatim in
+        # verification_warning / certificate_verified below.
         warning = str(e)
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
@@ -122,6 +126,7 @@ def check_ssl(host, port=443, timeout=10):
         "cipher_suite": cipher[0] if cipher else None,
         "serial_number": cert.get("serialNumber", ""),
         "verification_warning": warning,
+        "certificate_verified": warning is None,
     }
 
 
@@ -269,18 +274,24 @@ def check_available(domain):
     signals["dns_ns"] = ns
     dns_exists = bool(a or ns)
 
-    # SSL
+    # SSL: verified handshake only (CWE-295). A certificate-verification
+    # failure still proves a TLS endpoint answered, so it counts as reachable
+    # but is reported as unverified — no unverified connection is opened and
+    # no data from the peer is trusted.
     ssl_up = False
+    ssl_verified = False
     try:
         ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
         with socket.create_connection((domain, 443), timeout=3) as s:
             with ctx.wrap_socket(s, server_hostname=domain):
                 ssl_up = True
+                ssl_verified = True
+    except ssl.SSLCertVerificationError:
+        ssl_up = True
     except Exception:
         pass
     signals["ssl_reachable"] = ssl_up
+    signals["ssl_verified"] = ssl_verified
 
     # WHOIS (quick check)
     tld = domain.rsplit(".", 1)[-1]
