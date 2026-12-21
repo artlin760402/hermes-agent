@@ -347,7 +347,11 @@ class Shell:
         if cmd == "rg":
             return self.resolve_command(cmd) is not None
         if cmd not in self._command_cache:
-            result = self.run(f"command -v {cmd} >/dev/null 2>&1 && echo 'yes'", cwd=cwd)
+            # A plain command name is shell-safe as-is; anything else is quoted so it
+            # reaches the shell as one literal argument, never as shell syntax,
+            # whatever a future caller passes (CWE-78).
+            name = cmd if re.fullmatch(r"[A-Za-z0-9_./+-]+", cmd) else self.quote(cmd, translate_path=False)
+            result = self.run(f"command -v {name} >/dev/null 2>&1 && echo 'yes'", cwd=cwd)
             if result.cwd_error:  # the probe never ran: no verdict to cache
                 return False
             self._command_cache[cmd] = result.stdout.strip() == "yes"
