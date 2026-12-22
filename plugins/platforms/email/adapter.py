@@ -116,13 +116,17 @@ def _normalize_security(value: Any, default: str = "tls") -> str:
     return _SECURITY_ALIASES.get(raw, default)
 
 
-def _tls_context(verify: bool, host: str) -> ssl.SSLContext:
-    """Verified context by default; unverified only when explicitly opted out."""
-    if verify:
-        return ssl.create_default_context()
+def _tls_context(verify: bool, host: str, ca_bundle: str = "") -> ssl.SSLContext:
+    """Verified context by default (custom CA bundle if given); unverified only on explicit opt-out."""
+    ca_bundle = str(ca_bundle or "").strip()
+    if verify or ca_bundle:
+        if ca_bundle and not verify:
+            logger.warning("TLS CA bundle configured for %s; verifying against it despite verify opt-out", host)
+        return ssl.create_default_context(cafile=ca_bundle or None)
     if host not in ("127.0.0.1", "::1", "localhost"):
         logger.warning("TLS verification disabled for non-loopback host %s", host)
-    return ssl._create_unverified_context()  # noqa: S323 -- explicit per-account verify opt-out (self-signed local bridges); non-loopback use is warned above
+    # nosemgrep: bandit.B323 -- explicit default-on verify opt-out per account (self-signed local bridges); non-loopback use warned above
+    return ssl._create_unverified_context()  # noqa: S323 -- see nosemgrep justification above
 
 
 def _close_imap(imap: imaplib.IMAP4) -> None:
@@ -487,10 +491,14 @@ class EmailAdapter(BasePlatformAdapter):
         self._imap_port = _esecret_int("EMAIL_IMAP_PORT", 993)
         self._imap_security = _normalize_security(setting("EMAIL_IMAP_SECURITY", "imap_security"))
         self._imap_tls_verify = tls_verify("EMAIL_IMAP_TLS_VERIFY", "imap_tls_verify")
+        self._imap_tls_ca_bundle = str(setting("EMAIL_IMAP_TLS_CA_BUNDLE", "imap_tls_ca_bundle")
+                                    or setting("EMAIL_TLS_CA_BUNDLE", "tls_ca_bundle") or "").strip()
         self._smtp_host = setting("EMAIL_SMTP_HOST", "smtp_host").strip()
         self._smtp_port = _esecret_int("EMAIL_SMTP_PORT", 587)
         self._smtp_security = _normalize_security(setting("EMAIL_SMTP_SECURITY", "smtp_security"), default="tls" if self._smtp_port == 465 else "starttls")
         self._smtp_tls_verify = tls_verify("EMAIL_SMTP_TLS_VERIFY", "smtp_tls_verify")
+        self._smtp_tls_ca_bundle = str(setting("EMAIL_SMTP_TLS_CA_BUNDLE", "smtp_tls_ca_bundle")
+                                    or setting("EMAIL_TLS_CA_BUNDLE", "tls_ca_bundle") or "").strip()
         self._poll_interval = _esecret_int("EMAIL_POLL_INTERVAL", 15)
         self._skip_attachments = extra.get("skip_attachments", False)  # platforms.email.skip_attachments
         # Require an authenticated From: domain (SPF/DKIM/DMARC) before trusting it for authorization
@@ -526,11 +534,11 @@ class EmailAdapter(BasePlatformAdapter):
     def _connect_imap(self) -> imaplib.IMAP4:
         """Create an IMAP connection using implicit TLS, STARTTLS, or plaintext."""
         if self._imap_security == "tls":
-            return imaplib.IMAP4_SSL(self._imap_host, self._imap_port, timeout=30, ssl_context=_tls_context(self._imap_tls_verify, self._imap_host))
+            return imaplib.IMAP4_SSL(self._imap_host, self._imap_port, timeout=30, ssl_context=_tls_context(self._imap_tls_verify, self._imap_host, self._imap_tls_ca_bundle))
         imap = imaplib.IMAP4(self._imap_host, self._imap_port, timeout=30)
         if self._imap_security == "starttls":
             try:
-                imap.starttls(ssl_context=_tls_context(self._imap_tls_verify, self._imap_host))
+                imap.starttls(ssl_context=_tls_context(self._imap_tls_verify, self._imap_host, self._imap_tls_ca_bundle))
             except Exception:
                 _close_imap(imap)
                 raise
@@ -557,7 +565,7 @@ class EmailAdapter(BasePlatformAdapter):
         """SMTP connection with TLS established (callers go straight to ``login()``). An unreachable IPv6 address can
         hang until the socket timeout, so connection-level failures retry through an IPv4-only socket path (no global
         resolver mutation); TLS verification errors are not retried."""
-        host, port, security, ctx = self._smtp_host, self._smtp_port, self._smtp_security, _tls_context(self._smtp_tls_verify, self._smtp_host)
+        host, port, security, ctx = self._smtp_host, self._smtp_port, self._smtp_security, _tls_context(self._smtp_tls_verify, self._smtp_host, self._smtp_tls_ca_bundle)
         try:
             return _open_smtp(host, port, security, ctx, smtplib.SMTP, smtplib.SMTP_SSL, timeout=SMTP_CONNECT_TIMEOUT)
         except (TimeoutError, ConnectionError, OSError) as exc:
@@ -987,13 +995,15 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
     smtp_host, smtp_port = extra.get("smtp_host") or _get_secret("EMAIL_SMTP_HOST", ""), _esecret_int("EMAIL_SMTP_PORT", 587)
     smtp_security = _normalize_security(_get_secret("EMAIL_SMTP_SECURITY", "") or extra.get("smtp_security"), default="tls" if smtp_port == 465 else "starttls")
     smtp_tls_verify = _esecret_bool("EMAIL_SMTP_TLS_VERIFY", is_truthy_value(extra.get("smtp_tls_verify"), default=True))
+    smtp_tls_ca_bundle = str(_get_secret("EMAIL_SMTP_TLS_CA_BUNDLE", "") or extra.get("smtp_tls_ca_bundle", "")
+                             or _get_secret("EMAIL_TLS_CA_BUNDLE", "") or extra.get("tls_ca_bundle", "")).strip()
     if not all([address, password, smtp_host]):
         return send_error("Email not configured (EMAIL_ADDRESS, EMAIL_PASSWORD, EMAIL_SMTP_HOST required)")
     try:
         msg = MIMEText(message, "plain", "utf-8")
         for key, value in (("From", address), ("To", chat_id), ("Subject", t("platform.email.standalone_subject")), ("Date", formatdate(localtime=True))):
             msg[key] = value
-        server = _open_smtp(smtp_host, smtp_port, smtp_security, _tls_context(smtp_tls_verify, smtp_host), smtplib.SMTP, smtplib.SMTP_SSL)
+        server = _open_smtp(smtp_host, smtp_port, smtp_security, _tls_context(smtp_tls_verify, smtp_host, smtp_tls_ca_bundle), smtplib.SMTP, smtplib.SMTP_SSL)
         server.login(address, password)
         server.send_message(msg)
         server.quit()

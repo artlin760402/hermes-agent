@@ -106,6 +106,7 @@ def _memory_provider_setup_env() -> dict[str, str]:
 def _run_setup_command(
     command: Any, *, display: str, shell: bool = False, timeout: int = 180
 ) -> subprocess.CompletedProcess:
+    # nosemgrep: bandit.B602 -- shell=True only for the provider setup manifest's install step, run on the local user's setup request; checks run argv via shlex.split
     return subprocess.run(
         command,
         shell=shell,
