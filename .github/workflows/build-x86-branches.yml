@@ -31,18 +31,23 @@ jobs:
           suffixes=(aa ab ac ad ae af ag ah ai aj ak)
           count="${#suffixes[@]}"
           if [ "$count" -ne 11 ]; then echo "Expected 11 parts, got $count"; exit 1; fi
+          rm -rf /tmp/repo
+          mkdir -p /tmp/repo
+          cd /tmp/repo
+          git init -q
+          git config user.name 'artlin760402'
+          git config user.email 'artlin760402@users.noreply.github.com'
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          refspecs=()
           for i in $(seq 1 11); do
-            if git ls-remote --exit-code "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "x86-$i" >/dev/null 2>&1; then
+            if git ls-remote --exit-code origin "x86-$i" >/dev/null 2>&1; then
               echo "Remote branch x86-$i already exists; skipping"
               continue
             fi
             suffix="${suffixes[$((i-1))]}"
             part="HermesBundled-1.0.8-linux-x86_64.tar.part-$suffix"
-            size="$(stat -c%s "$part")"
-            rm -rf /tmp/branch
-            mkdir -p /tmp/branch/images
-            cp "$part" "/tmp/branch/images/$part"
-            cat > /tmp/branch/README.md <<EOF
+            size="$(stat -c%s "/tmp/work/$part")"
+            cat > "/tmp/readme-$i.md" <<EOF
           # Hermes Desktop Linux x86_64 — part $i of 11
 
           This \`x86-$i\` branch contains **one part** of the Hermes Desktop
@@ -82,15 +87,26 @@ jobs:
           \`--appimage-extract-and-run\` and \`TMPDIR\` pointing at a
           disk-backed directory.
           EOF
-            cd /tmp/branch
-            git init -b "x86-$i"
-            git config user.name 'artlin760402'
-            git config user.email 'artlin760402@users.noreply.github.com'
-            git add README.md "images/$part"
-            git commit -m "Add Hermes Desktop v1.0.8 Linux x86_64 AppImage part $i of 11"
-            git ls-tree -r --long HEAD
-            git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-            git push origin "x86-$i"
-            cd /tmp/work
+            part_blob="$(git hash-object -w "/tmp/work/$part")"
+            readme_blob="$(git hash-object -w "/tmp/readme-$i.md")"
+            images_tree="$(printf '100644 blob %s\t%s\n' "$part_blob" "$part" | git mktree)"
+            root_tree="$(printf '100644 blob %s\tREADME.md\n040000 tree %s\timages\n' "$readme_blob" "$images_tree" | git mktree)"
+            commit="$(git commit-tree "$root_tree" -m "Add Hermes Desktop v1.0.8 Linux x86_64 AppImage part $i of 11")"
+            git update-ref "refs/heads/x86-$i" "$commit"
+            git ls-tree -r --long "$commit"
+            refspecs+=("x86-$i")
           done
+          echo "Branches to push: ${refspecs[*]:-none}"
+          if [ "${#refspecs[@]}" -gt 0 ]; then
+            attempt=1
+            until git push origin "${refspecs[@]}"; do
+              if [ "$attempt" -ge 3 ]; then
+                echo "Push failed after $attempt attempts"
+                exit 1
+              fi
+              attempt=$((attempt+1))
+              echo "Push attempt failed; waiting 90s before attempt $attempt"
+              sleep 90
+            done
+          fi
           git ls-remote "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" 'x86-*'
