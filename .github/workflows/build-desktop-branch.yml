@@ -18,7 +18,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          base64 -d > /tmp/build-desktop.sh <<'EOF'
+          base64 --ignore-garbage -d > /tmp/build-desktop.sh <<'EOF'
             c2V0IC1ldW8gcGlwZWZhaWwKbWtkaXIgLXAgd29yay9pbWFnZXMKY2Qgd29yawpjdXJsIC1MIC0tZmFpbCAtbyBpbWFnZXMvSGVy
             bWVzQnVuZGxlZC0xLjAuOC1saW51eC14ODZfNjQuQXBwSW1hZ2UgXAogICdodHRwczovL2hlcm1lcy1hc3NldHMubm91c3Jlc2Vh
             cmNoLmNvbS9yZWxlYXNlcy90YWcvcmMuMS12MS4wLjgvSGVybWVzQnVuZGxlZC0xLjAuOC1saW51eC14ODZfNjQuQXBwSW1hZ2Un
