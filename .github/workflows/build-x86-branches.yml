@@ -33,11 +33,9 @@ jobs:
           if [ "$count" -ne 11 ]; then echo "Expected 11 parts, got $count"; exit 1; fi
           for i in $(seq 1 11); do
             if git ls-remote --exit-code "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "x86-$i" >/dev/null 2>&1; then
-              echo "Remote branch x86-$i already exists; refusing to overwrite"
-              exit 1
+              echo "Remote branch x86-$i already exists; skipping"
+              continue
             fi
-          done
-          for i in $(seq 1 11); do
             suffix="${suffixes[$((i-1))]}"
             part="HermesBundled-1.0.8-linux-x86_64.tar.part-$suffix"
             size="$(stat -c%s "$part")"
