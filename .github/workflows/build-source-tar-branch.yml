@@ -1,0 +1,84 @@
+name: Build source-tar branch
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/build-source-tar-branch.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: build-source-tar-branch
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Archive main source, split tar.gz, build orphan source-tar branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SHA="$(git rev-parse HEAD^)"
+          echo "Source commit: $SHA"
+          mkdir -p /tmp/out/source
+          git archive --format=tar.gz --prefix=hermes-agent/ HEAD^ > /tmp/hermes-agent-source.tar.gz
+          SIZE="$(stat -c%s /tmp/hermes-agent-source.tar.gz)"
+          SUM="$(sha256sum /tmp/hermes-agent-source.tar.gz | cut -d' ' -f1)"
+          echo "tar.gz size: $SIZE"
+          echo "tar.gz sha256: $SUM"
+          split -b 40M /tmp/hermes-agent-source.tar.gz /tmp/out/source/hermes-agent-source.tar.gz.part-
+          ls -l /tmp/out/source/
+          cat > /tmp/out/README.md <<EOF
+          # Hermes Agent source code (tar split)
+
+          This \`source-tar\` branch contains **no checked-in source tree**. It
+          holds the source code of the \`main\` branch as a split tar.gz archive
+          in \`source/\`, for readers who want the code as downloadable parts.
+
+          Source code lives on the \`main\` branch of
+          [artlin760402/hermes-agent](https://github.com/artlin760402/hermes-agent)
+          (fork of [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent)).
+
+          ## Snapshot
+
+          - Source branch: \`main\`
+          - Source commit: \`$SHA\`
+          - Archive: \`hermes-agent-source.tar.gz\` ($SIZE bytes)
+          - SHA-256: \`$SUM\`
+          - Parts: \`source/hermes-agent-source.tar.gz.part-*\`, split at 40 MiB
+          - The archive contains a top-level \`hermes-agent/\` folder with the
+            full folder structure of the source tree.
+
+          ## Reassemble and extract
+
+          \`\`\`bash
+          git clone --branch source-tar --single-branch https://github.com/artlin760402/hermes-agent.git hermes-source-tar
+          cd hermes-source-tar
+          cat source/hermes-agent-source.tar.gz.part-* > hermes-agent-source.tar.gz
+          sha256sum hermes-agent-source.tar.gz
+          # $SUM
+          tar -xzf hermes-agent-source.tar.gz
+          ls hermes-agent/
+          \`\`\`
+
+          Extracting restores the complete \`hermes-agent/\` folder structure
+          exactly as in the source commit above.
+          EOF
+          cd /tmp/out
+          git init -b source-tar
+          git config user.name 'artlin760402'
+          git config user.email 'artlin760402@users.noreply.github.com'
+          git add README.md source/
+          git commit -m "Add main source code as split tar.gz parts and README"
+          git ls-tree -r --long HEAD
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git ls-remote --exit-code origin source-tar >/dev/null 2>&1; then
+            echo 'Remote source-tar branch already exists; refusing to overwrite'
+            exit 1
+          fi
+          git push origin source-tar
+          git ls-remote origin source-tar
