@@ -1,0 +1,98 @@
+name: Build x86 branches
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/build-x86-branches.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: build-x86-branches
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Split Linux x86_64 AppImage into 11 orphan branches x86-1 to x86-11
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/work/images
+          cd /tmp/work
+          curl -L --fail -o images/HermesBundled-1.0.8-linux-x86_64.AppImage \
+            'https://hermes-assets.nousresearch.com/releases/tag/rc.1-v1.0.8/HermesBundled-1.0.8-linux-x86_64.AppImage'
+          echo '18fc300e18feef16305ad5203b8d037f7073311ca215060fb8a71d3f0289b7f0  images/HermesBundled-1.0.8-linux-x86_64.AppImage' | sha256sum -c -
+          chmod +x images/HermesBundled-1.0.8-linux-x86_64.AppImage
+          tar -cf - -C images HermesBundled-1.0.8-linux-x86_64.AppImage \
+            | split -b 95M - HermesBundled-1.0.8-linux-x86_64.tar.part-
+          ls -l HermesBundled-1.0.8-linux-x86_64.tar.part-*
+          suffixes=(aa ab ac ad ae af ag ah ai aj ak)
+          count="${#suffixes[@]}"
+          if [ "$count" -ne 11 ]; then echo "Expected 11 parts, got $count"; exit 1; fi
+          for i in $(seq 1 11); do
+            if git ls-remote --exit-code "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "x86-$i" >/dev/null 2>&1; then
+              echo "Remote branch x86-$i already exists; refusing to overwrite"
+              exit 1
+            fi
+          done
+          for i in $(seq 1 11); do
+            suffix="${suffixes[$((i-1))]}"
+            part="HermesBundled-1.0.8-linux-x86_64.tar.part-$suffix"
+            size="$(stat -c%s "$part")"
+            rm -rf /tmp/branch
+            mkdir -p /tmp/branch/images
+            cp "$part" "/tmp/branch/images/$part"
+            cat > /tmp/branch/README.md <<EOF
+          # Hermes Desktop Linux x86_64 — part $i of 11
+
+          This \`x86-$i\` branch contains **one part** of the Hermes Desktop
+          Linux x86_64 AppImage, split because of per-branch download size
+          limits. It contains no source code.
+
+          - App: Hermes Agent **v1.0.8** (stable, released 2026-12-19), Linux x64
+          - File: \`images/$part\` ($size bytes)
+          - Part: $i of 11 (branches \`x86-1\` to \`x86-11\` on
+            [artlin760402/hermes-agent](https://github.com/artlin760402/hermes-agent))
+          - Whole AppImage: \`HermesBundled-1.0.8-linux-x86_64.AppImage\`,
+            1,015,016,675 bytes
+          - AppImage SHA-256:
+            \`18fc300e18feef16305ad5203b8d037f7073311ca215060fb8a71d3f0289b7f0\`
+
+          The same parts are also together on the \`desktop\` branch. Upstream
+          download: https://hermes-assets.nousresearch.com/releases/tag/rc.1-v1.0.8/HermesBundled-1.0.8-linux-x86_64.AppImage
+
+          ## Reassemble (needs all 11 branches)
+
+          \`\`\`bash
+          mkdir hermes-x86-parts && cd hermes-x86-parts
+          for i in \$(seq 1 11); do
+            git clone --branch "x86-\$i" --single-branch --depth 1 \\
+              https://github.com/artlin760402/hermes-agent.git "x86-\$i"
+            cp x86-\$i/images/HermesBundled-1.0.8-linux-x86_64.tar.part-* .
+          done
+          cat HermesBundled-1.0.8-linux-x86_64.tar.part-* | tar -xf -
+          sha256sum HermesBundled-1.0.8-linux-x86_64.AppImage
+          # 18fc300e18feef16305ad5203b8d037f7073311ca215060fb8a71d3f0289b7f0
+          chmod +x HermesBundled-1.0.8-linux-x86_64.AppImage
+          ./HermesBundled-1.0.8-linux-x86_64.AppImage
+          \`\`\`
+
+          If launching fails with a FUSE error, install FUSE
+          (\`sudo apt install libfuse2\` on Ubuntu/Debian) or run with
+          \`--appimage-extract-and-run\` and \`TMPDIR\` pointing at a
+          disk-backed directory.
+          EOF
+            cd /tmp/branch
+            git init -b "x86-$i"
+            git config user.name 'artlin760402'
+            git config user.email 'artlin760402@users.noreply.github.com'
+            git add README.md "images/$part"
+            git commit -m "Add Hermes Desktop v1.0.8 Linux x86_64 AppImage part $i of 11"
+            git ls-tree -r --long HEAD
+            git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+            git push origin "x86-$i"
+            cd /tmp/work
+          done
+          git ls-remote "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" 'x86-*'
