@@ -14,7 +14,7 @@ from tools.desktop_ui import passthrough_json
 from tools.browser_vault_preview import redact_preview_result
 from tools.registry import registry, tool_error
 
-ACTIONS = ("elements", "click", "hover", "type", "scroll", "press", "strobe", "back", "forward", "reload")
+ACTIONS = ("elements", "click", "hover", "type", "undo", "scroll", "press", "strobe", "back", "forward", "reload")
 SCROLL_TO = ("top", "bottom")
 
 # Verbs that need something to act on — a ref from the last inventory, or a
@@ -86,13 +86,17 @@ ACT_PREVIEW_SCHEMA = {
         "unchanged; do not re-read to check. Input is real (pointer travels, "
         "hover menus open). Actions: elements, click, hover (park the "
         "pointer — opens dropdowns before clicking in), type (submit=true "
-        "also presses Enter), scroll, press, strobe (visual flourish only — "
+        "also presses Enter), undo, scroll, press, strobe (visual flourish only — "
         "one call runs a multi-second burst; never loop it), back/forward/"
         "reload. To clear a field or table cell, call type with text=\"\" — "
         "one call select-alls and deletes; do not press Backspace once per "
         "character. To replace a cell, call type with the new text. Grid "
         "cells are activated automatically (click, F2, double-click, or "
-        "Delete). press count repeats a key in one call when you really need "
+        "Delete), and only while focus stays on that cell. undo sends the "
+        "platform undo shortcut to the field or cell last edited on this page. "
+        "It cannot undo clicks, submits, navigation, or data already saved to "
+        "a server, and a grid only undoes if the grid itself supports undo. "
+        "press count repeats a key in one call when you really need "
         "that. Moves draw live and fade; annotate_preview leaves a lasting "
         "mark. A printable press on body/html is refused unless allow_shortcut "
         "is true. Page text only: desktop_preview action=read. Separate automated "

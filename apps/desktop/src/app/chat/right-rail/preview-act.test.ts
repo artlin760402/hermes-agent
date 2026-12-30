@@ -940,10 +940,12 @@ describe('actOnActivePreview (drive_preview tool)', () => {
 
     cleanups.push(
       registerPreviewScriptRunner(tabId, async code =>
-        code.includes('hermes-focus-probe')
-          ? JSON.stringify({ focused: true, success: true, tag: 'DIV' })
-          : code.includes('document.activeElement')
-            ? JSON.stringify({ success: true, field: true, len: fieldLen })
+        code.includes('hermes-cell-focus')
+          ? JSON.stringify({ cellFocused: true, focused: true, success: true, tag: 'DIV' })
+          : code.includes('hermes-focus-probe')
+            ? JSON.stringify({ focused: true, success: true, tag: 'DIV' })
+            : code.includes('document.activeElement')
+              ? JSON.stringify({ success: true, field: true, len: fieldLen })
             : code.includes('"kind":"locate"')
               ? JSON.stringify({
                   acted: 'looking at cell "Amount"',
@@ -972,9 +974,11 @@ describe('actOnActivePreview (drive_preview tool)', () => {
 
     cleanups.push(
       registerPreviewScriptRunner(tabId, async code =>
-        code.includes('hermes-focus-probe')
-          ? JSON.stringify({ focused: false, success: true, tag: 'TD' })
-          : code.includes('"kind":"locate"')
+        code.includes('hermes-cell-focus')
+          ? JSON.stringify({ cellFocused: true, focused: false, success: true, tag: 'TD' })
+          : code.includes('hermes-focus-probe')
+            ? JSON.stringify({ focused: false, success: true, tag: 'TD' })
+            : code.includes('"kind":"locate"')
             ? JSON.stringify({
                 acted: 'looking at cell "Qty"',
                 cell: true,
@@ -1023,5 +1027,141 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     expect(
       send.mock.calls.map(([event]) => event).some(event => event.type === 'keyDown' && event.keyCode === 'Escape')
     ).toBe(true)
+  })
+
+  const withLivePage = (html: string) => {
+    document.body.innerHTML = html
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
+      bottom: 40,
+      height: 40,
+      left: 0,
+      right: 40,
+      top: 0,
+      width: 40,
+      x: 0,
+      y: 0,
+      toJSON: () => ({})
+    })
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+      callback(0)
+
+      return 1
+    })
+    const send = vi.fn()
+    const tabId = openBrowserTab()
+    let selected = false
+    let undoValue: string | null = null
+    const valueOf = (el: HTMLElement) =>
+      el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? (el as HTMLInputElement).value : el.textContent || ''
+    const write = (el: HTMLElement, value: string) => {
+      if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+        ;(el as HTMLInputElement).value = value
+      } else {
+        el.textContent = value
+      }
+    }
+
+    send.mockImplementation((e: { keyCode?: string; modifiers?: string[]; type: string }) => {
+      if (e.type === 'mouseDown') {
+        const node = document.body.querySelector('[contenteditable], td, input, textarea') as HTMLElement | null
+        node?.focus?.()
+        ;(window as unknown as { __hermesHit?: { tag: string; trusted: boolean } }).__hermesHit = {
+          tag: node?.tagName || '?',
+          trusted: true
+        }
+
+        return
+      }
+
+      const el = document.activeElement as HTMLElement | null
+
+      if (!el) {
+        return
+      }
+
+      if (e.type === 'keyDown' && e.modifiers?.length && e.keyCode === 'z' && undoValue !== null) {
+        write(el, undoValue)
+        undoValue = null
+      } else if (e.type === 'keyDown' && e.modifiers?.length && e.keyCode === 'a') {
+        selected = valueOf(el).length > 0
+      } else if (e.type === 'keyDown' && e.keyCode === 'Delete' && selected) {
+        undoValue = undoValue ?? valueOf(el)
+        write(el, '')
+        selected = false
+      } else if (e.type === 'char' && e.keyCode) {
+        undoValue = undoValue ?? valueOf(el)
+        write(el, (selected ? '' : valueOf(el)) + e.keyCode)
+        selected = false
+      }
+    })
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code => {
+        const raw = new Function('return ' + code)()
+
+        return types.isPromise(raw) ? await raw : raw
+      })
+    )
+    cleanups.push(registerPreviewInput(tabId, { focus: vi.fn(), send }))
+
+    return {
+      restore: () => {
+        raf.mockRestore()
+        rect.mockRestore()
+        document.body.replaceChildren()
+        delete (window as unknown as { __hermesActHolder?: unknown }).__hermesActHolder
+      },
+      send
+    }
+  }
+
+  it('refuses cell typing when the click focused another field', async () => {
+    const page = withLivePage(
+      '<table><tr><td id="qty" role="gridcell" aria-label="Qty" tabindex="0">12</td></tr></table><input id="other" value="stay" />'
+    )
+    const other = document.getElementById('other') as HTMLInputElement
+    page.send.mockImplementation((e: { type: string }) => {
+      if (e.type === 'mouseDown') {
+        other.focus()
+        ;(window as unknown as { __hermesHit?: { tag: string; trusted: boolean } }).__hermesHit = {
+          tag: 'TD',
+          trusted: true
+        }
+      }
+    })
+
+    try {
+      const result = await actOnActivePreview({ kind: 'type', selector: '#qty', text: '15' })
+
+      expect(result.success).toBe(false)
+      expect(result.error).toMatch(/not focused|nothing typed/i)
+      expect(other.value).toBe('stay')
+      expect(document.getElementById('qty')!.textContent).toBe('12')
+      expect(page.send.mock.calls.map(([event]) => event).filter(event => event.type === 'keyDown')).toEqual([])
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('undo restores the previous input value', async () => {
+    const page = withLivePage('<input id="price" value="9.99" />')
+
+    try {
+      expect((await actOnActivePreview({ kind: 'type', selector: '#price', text: '12' })).success).toBe(true)
+      const undone = await actOnActivePreview({ kind: 'undo' })
+
+      expect(undone.success).toBe(true)
+      expect((document.getElementById('price') as HTMLInputElement).value).toBe('9.99')
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('refuses undo when nothing was edited', async () => {
+    withDrivenPane()
+    const result = await actOnActivePreview({ kind: 'undo' })
+
+    expect(result.success).toBe(false)
+    expect(result.error).toMatch(/nothing to undo/i)
   })
 })
