@@ -394,6 +394,7 @@ class PreviewActRequestParams(ServerRequestParams):
     amount: int | None = None
     max: int | None = None
     allow_shortcut: bool | None = None
+    count: int | None = None
     #: A group-chat member's action, as in ``ReadRangeRequestParams``.
     room_id: str | None = None
     profile: str | None = None

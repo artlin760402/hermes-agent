@@ -65,6 +65,7 @@ describe('stemOf', () => {
     expect(stemOf('input:email')).toBe('inp')
     expect(stemOf('input:date')).toBe('inp')
     expect(stemOf('textbox')).toBe('inp')
+    expect(stemOf('gridcell')).toBe('cel')
   })
 })
 

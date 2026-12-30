@@ -130,6 +130,10 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
       return 'txt'
     }
 
+    if (role === 'gridcell' || role === 'cell' || role === 'td' || role === 'th') {
+      return 'cel'
+    }
+
     if (role === 'switch') {
       return 'sw'
     }
