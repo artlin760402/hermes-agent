@@ -1071,6 +1071,83 @@ def test_ssh_probe_uses_batch_mode_and_does_not_skip_auth_failures(monkeypatch):
     assert seen["stdin"] is subprocess.DEVNULL
 
 
+def _capture_probe(monkeypatch):
+    seen = {}
+
+    real_run = repo.subprocess.run
+
+    def fake_run(argv, **kwargs):
+        if "ls-remote" not in argv:
+            return real_run(argv, **kwargs)
+        seen["env"] = kwargs.get("env") or {}
+        seen["stdin"] = kwargs.get("stdin")
+        return subprocess.CompletedProcess(argv, 128, "", "Permission denied (publickey).")
+
+    monkeypatch.setattr(repo.subprocess, "run", fake_run)
+    return seen
+
+
+def test_git_ssh_path_with_spaces_is_shell_quoted(hermes_home, monkeypatch):
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    monkeypatch.setenv("GIT_SSH", "/tmp/with space/ssh")
+    repo.bind_repository_run(checkout_root=None)
+    seen = _capture_probe(monkeypatch)
+    repo._probe_source("ssh://git@example.invalid/hermes.git")
+    ssh = seen["env"].get("GIT_SSH_COMMAND", "")
+    assert "'/tmp/with space/ssh'" in ssh or '"/tmp/with space/ssh"' in ssh
+    assert seen["env"].get("GIT_SSH") == "/tmp/with space/ssh"
+
+
+def test_git_ssh_windows_path_keeps_backslashes(hermes_home, monkeypatch):
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    monkeypatch.delenv("GIT_SSH_VARIANT", raising=False)
+    monkeypatch.setenv("GIT_SSH", r"C:\Program Files\PuTTY\plink.exe")
+    repo.bind_repository_run(checkout_root=None)
+    seen = _capture_probe(monkeypatch)
+    repo._probe_source("ssh://git@example.invalid/hermes.git")
+    ssh = seen["env"].get("GIT_SSH_COMMAND", "")
+    assert r"C:\Program Files\PuTTY\plink.exe" in ssh
+    assert "-o BatchMode=yes" not in ssh
+    assert "-batch" in ssh
+
+
+def test_tortoiseplink_probe_does_not_add_openssh_flags(hermes_home, monkeypatch):
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    monkeypatch.setenv("GIT_SSH", "tortoiseplink")
+    repo.bind_repository_run(checkout_root=None)
+    seen = _capture_probe(monkeypatch)
+    repo._probe_source("ssh://git@example.invalid/hermes.git")
+    ssh = seen["env"].get("GIT_SSH_COMMAND", "")
+    assert "tortoiseplink" in ssh
+    assert "-o BatchMode=yes" not in ssh
+    assert "-batch" not in ssh
+
+
+def test_probe_without_checkout_does_not_override_global_ssh_command(hermes_home, monkeypatch, tmp_path):
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    monkeypatch.delenv("GIT_SSH", raising=False)
+    config = tmp_path / "gitconfig"
+    config.write_text("[core]\n\tsshCommand = ssh -i /tmp/global-key\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    repo.bind_repository_run(checkout_root=None)
+    seen = _capture_probe(monkeypatch)
+    repo._probe_source("ssh://git@example.invalid/hermes.git")
+    ssh = seen["env"].get("GIT_SSH_COMMAND", "")
+    assert "global-key" in ssh
+    assert "BatchMode=yes" in ssh
+
+
+@pytest.mark.parametrize("stderr", [
+    "git@example.invalid: Permission denied (publickey,password).",
+    "git@example.invalid: Permission denied (publickey,gssapi-keyex,gssapi-with-mic,password).",
+])
+def test_openssh_permission_denied_lists_are_authentication_failures(stderr):
+    reason, unreachable = repo.classify_probe_failure(stderr)
+    assert unreachable is False
+    assert reason == "authentication failed"
+
+
 @pytest.mark.parametrize("stderr,needle", [
     ("git@example.invalid: Permission denied (publickey).", "publickey"),
     ("No ED25519 host key is known for example.invalid and you have requested strict checking.\nHost key verification failed.", "host key"),
