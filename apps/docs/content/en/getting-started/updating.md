@@ -476,6 +476,33 @@ git stash apply stash@{0}
 
 You can pass `--keep-stash` to a terminal `hermes update` too if you want the same never-reapply behavior interactively.
 
+### Update from a configured git repository
+
+`updates.repository_url` is opt-in. The key takes effect only when it is set to a URL. `updates.repository_type` is `git` by default and has no effect unless the URL is set.
+
+- Missing, `null`, empty, or whitespace-only: `hermes update`, `hermes update --check`, and the version notice behave as they do today. Remotes, git commands, and prompts stay the same. Hermes does not write this key into `config.yaml` and does not contact another host.
+- A valid `https://` or SSH URL (`ssh://` or `git@host:path`): a git checkout updates from that repository, including a GitLab mirror with nested groups or a custom port. The branch fetch, the shallow-history fill, the release-tag refresh, and the downgrade guard all use that repository. A partial clone's later lazy object fetch also uses it for that process. Hermes redirects the stored `origin` URL with a process-only `insteadOf` rule, so `.git/config` stays unchanged and the stored URL is what confirmation reads. Stable and canary releases are read from tags on that repository, not from the GitHub API. If the mirror has no matching tag, or the repository cannot be reached, the update stops with an error and does not fall back to GitHub. If the downgrade guard cannot read the target from local objects or the configured repository, it keeps its existing unknown handling and does not ask GitHub.
+- Remove the key later: the next update uses the default flow again. Hermes does not rewrite `origin`, so no GitLab remote is left behind.
+
+Only `https://` and SSH are accepted. `http://`, `git://`, `file://`, and other git helpers are refused, and credentials must not be embedded in the URL. Use a git credential helper or SSH keys. TLS verification stays on; a private CA uses git's own `http.sslCAInfo` or the existing CA settings. The first time the source differs from `origin`, Hermes shows the URL and asks for confirmation. A non-interactive run needs `--yes`.
+
+`git` accepts an https or SSH clone URL from any git server. `gitlab` also accepts a pasted project page: Hermes strips a trailing slash, a query or fragment, and a `/-/...` suffix such as `/-/tree/main`, keeps nested groups and custom ports, and does not take the branch from that page. The confirmation shows the normalised clone URL. Set `repository_type` to `gitlab` before saving a project web URL. Any other type, when a URL is set, stops and names `git` and `gitlab`.
+
+```yaml
+# ~/.hermes/config.yaml — sandbox that can reach a GitLab mirror, not GitHub
+updates:
+  repository_type: gitlab
+  repository_url: "https://gitlab.example.com/platform/mirrors/hermes-agent/-/tree/main"
+```
+
+```bash
+hermes config set updates.repository_url "git@gitlab.example.com:platform/mirrors/hermes-agent.git"
+hermes update --check
+hermes update --yes
+```
+
+This setting covers the git checkout update only. Packaged desktop updates still download signed artifacts from the official feed. A sandbox still needs its own mirrors for anything else the update installs, including PyPI, npm, uv, and Node, plus the release host used by preview channels.
+
 ### Unattended updates: `--yes`
 
 `hermes update --yes` (or `-y`) runs without stopping at any prompt, which is what you want for a script or a cron job. It applies the config migration (skipping API-key entry; run `hermes config migrate` afterwards to fill those in), skips the fork-upstream prompt without adding a remote, and handles local source changes the same way as a non-interactive update: `updates.non_interactive_local_changes` decides whether they are restored or discarded.

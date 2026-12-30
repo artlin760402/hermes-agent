@@ -396,7 +396,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # ("mysite.dev" also covers "preview.mysite.dev"). localhost/private IPs always exempt.
         "cache_exempt_hosts": [],
     },
-
     "browser": {
         # REMOVAL NOTE: `backend` (built-in browser_* tools vs browser_exec), `snapshot_threshold`,
         # `record_sessions`, `allow_unsafe_evaluate` and `restrict_evaluate` left with the built-in
@@ -2250,7 +2249,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "endpoint": "https://telemetry.nousresearch.com/v1/telemetry",
         },
     },
-
     "doctor": {
         # Per-probe timeout (seconds) for `hermes doctor --live` real-call probes.
         "live_probe_timeout": 10,
@@ -2290,6 +2288,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Refresh an installed cua-driver during `hermes update` (best-effort, macOS only). Turn off
         # e.g. on non-admin accounts where /Applications isn't writable.
         "refresh_cua_driver": True,
+        "repository_url": "",
+        "repository_type": "",
     },
     # LSP diagnostics (pyright, gopls, rust-analyzer...) in the post-write lint check of
     # write_file/patch. Runs only when the cwd or edited file is inside a git worktree; otherwise
