@@ -925,3 +925,175 @@ def test_list_does_not_contact_github_when_github_is_unlisted(hermes_home, https
     assert fetched.returncode == 0, fetched.stderr
     assert _git(checkout, "rev-parse", "origin/main") == _git(bare, "rev-parse", "main")
     assert "github.com" in _git(checkout, "remote", "get-url", "origin")
+
+
+def test_failed_selection_cannot_fetch_the_unlisted_origin(hermes_home, https_remote, tmp_path, monkeypatch):
+    url, bare, cert = https_remote
+    monkeypatch.setenv("GIT_SSL_CAINFO", str(cert))
+    repo.bind_repository_run(assume_yes=True)
+    checkout = tmp_path / "checkout"
+    subprocess.run(["git", "clone", str(bare), str(checkout)], check=True, capture_output=True)
+    _git(checkout, "remote", "set-url", "origin", url)
+    before = _git(checkout, "rev-parse", "origin/main")
+    (bare.parent / "src" / "README").write_text("later\n", encoding="utf-8")
+    _write_config(hermes_home, _list_config(
+        "https://127.0.0.1:1/one.git", "https://127.0.0.1:1/two.git",
+    ))
+    from hermes_cli.update_custody import run_git
+
+    fetched = run_git(["git"], ["fetch", "origin"], cwd=checkout, capture_output=True, text=True)
+    assert fetched.returncode != 0
+    assert _git(checkout, "rev-parse", "origin/main") == before
+    assert _git(checkout, "rev-parse", "HEAD")
+
+
+def test_invalid_string_cannot_fetch_the_unlisted_origin(hermes_home, https_remote, tmp_path, monkeypatch):
+    url, bare, cert = https_remote
+    monkeypatch.setenv("GIT_SSL_CAINFO", str(cert))
+    repo.bind_repository_run(assume_yes=True)
+    checkout = tmp_path / "checkout"
+    subprocess.run(["git", "clone", str(bare), str(checkout)], check=True, capture_output=True)
+    _git(checkout, "remote", "set-url", "origin", url)
+    before = _git(checkout, "rev-parse", "HEAD")
+    _write_config(hermes_home, "updates:\n  repository_url: http://gitlab.example.com/repo.git\n")
+    from hermes_cli.update_custody import run_git
+
+    fetched = run_git(["git"], ["fetch", "origin"], cwd=checkout, capture_output=True, text=True)
+    assert fetched.returncode != 0
+    assert _git(checkout, "rev-parse", "HEAD") == before
+
+
+def test_local_git_does_not_probe_and_failed_selection_is_remembered(hermes_home, monkeypatch):
+    repo.bind_repository_run(assume_yes=True)
+    _write_config(hermes_home, _list_config(
+        "https://127.0.0.1:1/one.git", "https://127.0.0.1:1/two.git",
+    ))
+    probes = {"n": 0}
+    real = repo._probe_source
+
+    def counted(url):
+        probes["n"] += 1
+        return real(url)
+
+    monkeypatch.setattr(repo, "_probe_source", counted)
+    from hermes_cli.update_custody import run_git
+
+    for _ in range(5):
+        result = run_git(["git"], ["rev-parse", "--is-inside-work-tree"], cwd=hermes_home, capture_output=True, text=True)
+        assert result.returncode != 0 or result.stdout.strip() in {"true", "false"}
+    assert probes["n"] == 0
+    with pytest.raises(repo.RepositoryUrlError):
+        repo.configured_repository_url()
+    assert probes["n"] == 2
+    with pytest.raises(repo.RepositoryUrlError):
+        repo.configured_repository_url()
+    assert probes["n"] == 2
+
+
+def test_passive_cache_hit_does_not_probe(hermes_home, https_remote, tmp_path, monkeypatch):
+    url, bare, cert = https_remote
+    monkeypatch.setenv("GIT_SSL_CAINFO", str(cert))
+    checkout = tmp_path / "checkout"
+    subprocess.run(["git", "clone", str(bare), str(checkout)], check=True, capture_output=True)
+    _write_config(hermes_home, _list_config(url))
+    probes = {"n": 0}
+    real = repo._probe_source
+
+    def counted(target):
+        probes["n"] += 1
+        return real(target)
+
+    monkeypatch.setattr(repo, "_probe_source", counted)
+    from hermes_cli import source_check
+
+    first = source_check.check_for_updates(install_root=checkout, home=hermes_home, passive=True, force=True)
+    assert probes["n"] == 1
+    probes["n"] = 0
+    for _ in range(3):
+        cached = source_check.check_for_updates(install_root=checkout, home=hermes_home, passive=True)
+        assert cached.get("behind") == first.get("behind")
+    assert probes["n"] == 0
+
+
+def test_desktop_check_returns_json_when_fallback_is_unconfirmed(hermes_home, https_remote, monkeypatch, capsys):
+    url, _bare, cert = https_remote
+    monkeypatch.setenv("GIT_SSL_CAINFO", str(cert))
+    repo.bind_repository_run(assume_yes=False, passive=False)
+    _write_config(hermes_home, _list_config("https://127.0.0.1:1/one.git", url))
+    from hermes_cli import source_check
+
+    checkout = hermes_home / "checkout"
+    subprocess.run(["git", "clone", str(_bare), str(checkout)], check=True, capture_output=True)
+    status = source_check.check_for_updates(
+        install_root=checkout, home=hermes_home, passive=False, force=True,
+    )
+    assert isinstance(status, dict)
+    assert status.get("message") or status.get("error") or status.get("reason")
+    assert capsys.readouterr().out == ""
+
+
+def test_fallback_equal_to_origin_needs_no_confirmation(hermes_home, https_remote, tmp_path, monkeypatch):
+    url, bare, cert = https_remote
+    monkeypatch.setenv("GIT_SSL_CAINFO", str(cert))
+    repo.bind_repository_run(assume_yes=False)
+    checkout = tmp_path / "checkout"
+    subprocess.run(["git", "clone", str(bare), str(checkout)], check=True, capture_output=True)
+    _git(checkout, "remote", "set-url", "origin", url)
+    monkeypatch.chdir(checkout)
+    _write_config(hermes_home, _list_config("https://127.0.0.1:1/one.git", url))
+    assert repo.configured_repository_url() == url
+
+
+def test_classifier_ignores_timeout_inside_the_url():
+    reason, unreachable = repo.classify_probe_failure(
+        "fatal: unable to access 'https://example.com/timeout/hermes.git/': SSL certificate problem: self signed certificate"
+    )
+    assert unreachable is False
+    assert "TLS" in reason or "certificate" in reason.lower()
+
+
+@pytest.mark.parametrize("stderr,unreachable,needle", [
+    ("ssh: connect to host git.example.com port 22: No route to host", True, "route"),
+    ("fatal: unable to access 'https://git.example.com/hermes.git/': Network is unreachable", True, "unreachable"),
+    ("fatal: unable to access 'https://git.example.com/hermes.git/': Could not resolve proxy: proxy.example", True, "proxy"),
+    ("fatal: unable to access 'https://git.example.com/hermes.git/': CONNECT tunnel failed, response 403", True, "proxy"),
+    ("fatal: unable to access 'https://git.example.com/hermes.git/': Received HTTP code 403 from proxy after CONNECT", True, "proxy"),
+    ("fatal: unable to access 'https://git.example.com/hermes.git/': CONNECT tunnel failed, response 407", False, "407"),
+    ("fatal: unable to access 'https://git.example.com/hermes.git/': gnutls_handshake() failed: The certificate is NOT trusted. The certificate issuer is unknown.", False, "certificate"),
+    ("fatal: unable to access 'https://git.example.com/hermes.git/': SSL certificate problem: self-signed certificate", False, "certificate"),
+])
+def test_classifier_proxy_route_and_tls_wordings(stderr, unreachable, needle):
+    reason, got = repo.classify_probe_failure(stderr)
+    assert got is unreachable
+    assert needle in reason.lower() or needle in stderr.lower()
+
+
+def test_tls_failure_reason_is_independent_of_the_tls_library(hermes_home, https_remote, monkeypatch):
+    url, _bare, _cert = https_remote
+    monkeypatch.delenv("GIT_SSL_CAINFO", raising=False)
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    repo.bind_repository_run(assume_yes=True)
+    _write_config(hermes_home, _list_config(url, "https://127.0.0.1:1/hermes-agent.git"))
+    with pytest.raises(repo.RepositoryUrlError) as stopped:
+        repo.configured_repository_url()
+    text = str(stopped.value).lower()
+    assert "certificate" in text or "tls" in text or "ssl" in text
+
+
+def test_bind_starts_a_new_selection(hermes_home, https_remote, monkeypatch):
+    url, _bare, cert = https_remote
+    monkeypatch.setenv("GIT_SSL_CAINFO", str(cert))
+    repo.bind_repository_run(assume_yes=True)
+    _write_config(hermes_home, _list_config(url))
+    assert repo.configured_repository_url() == url
+    probes = {"n": 0}
+    real = repo._probe_source
+
+    def counted(target):
+        probes["n"] += 1
+        return real(target)
+
+    monkeypatch.setattr(repo, "_probe_source", counted)
+    repo.bind_repository_run(assume_yes=True)
+    assert repo.configured_repository_url() == url
+    assert probes["n"] == 1
