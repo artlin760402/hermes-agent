@@ -44,6 +44,7 @@ import {
   pressKeyTimes,
   selectAll,
   typeText,
+  undoChord,
   wheelBy
 } from './preview-drive'
 import { activePreviewInput, type PreviewInputHandle } from './preview-input'
@@ -88,6 +89,22 @@ const ACT_TIMEOUT_MS = 8_000
  *  pointer there, then send real input. Actions with no single target (scroll,
  *  elements) are absent and skip it. */
 const DRIVEN: readonly string[] = ['click', 'hover', 'press', 'type']
+
+const UNDO_LIMIT = 8
+
+type LastEdit = {
+  after: string
+  cell: boolean
+  previous: string
+  ref?: string
+  scripted: boolean
+  secret: boolean
+  selector?: string
+  url: string
+}
+
+const lastEdits = new Map<string, LastEdit>()
+let activeEditTab = ''
 
 /** Verbs that put the mouse button down, and so are the only ones the pointerdown
  *  witness can speak to. `press` and `hover` never click, so demanding a witness
@@ -500,7 +517,7 @@ async function setFocusedField(
   input: PreviewInputHandle,
   text: string,
   signal?: AbortSignal
-): Promise<{ error?: string; typed: number }> {
+): Promise<{ error?: string; scripted?: boolean; typed: number }> {
   const cleared = await replaceExisting(run, input, text, signal)
 
   // Real keystrokes cleared it and typed fine — no fallback needed.
@@ -516,7 +533,7 @@ async function setFocusedField(
     return { error: cleared.error, typed: 0 }
   }
 
-  return trip.result.success ? { typed: 0 } : { error: cleared.error, typed: 0 }
+  return trip.result.success ? { scripted: true, typed: 0 } : { error: cleared.error, typed: 0 }
 }
 
 /** The outcome of one round trip into the page. `silent` is its own case on
@@ -606,6 +623,599 @@ function describeDone(action: PreviewActAction, target: string): string {
   return 'clicked ' + target
 }
 
+/** Before any key in the grid-cell path: the active element must be the aimed
+ *  cell, inside it, or an editor overlay that can be tied to that cell. A page
+ *  posing as a cell must not divert F2, Delete, or typed text into another
+ *  field. */
+function buildCellFocusScript(): string {
+  return `(function () {
+${preamble()}
+  // hermes-cell-focus
+  var cell = holder.aimed;
+  var active = document.activeElement;
+  var tag = active && active.tagName ? active.tagName : '';
+  var secret = function (el) {
+    if (!el || !el.getAttribute) { return false; }
+    if (el.closest && el.closest('[data-secret]')) { return true; }
+    var type = (el.getAttribute('type') || '').toLowerCase();
+    var auto = (el.getAttribute('autocomplete') || '').toLowerCase();
+    return type === 'password' || auto.indexOf('password') !== -1;
+  };
+  var tied = false;
+  var cellFocused = false;
+  var editorOpen = false;
+  var isEditor = function (el) {
+    if (!el) { return false; }
+    var name = el.tagName || '';
+    return name === 'INPUT' || name === 'TEXTAREA' || el.isContentEditable === true;
+  };
+  // A Handsontable capture textarea stays in the DOM, and can keep focus, while
+  // its holder is ht_editor_hidden. That is not an open editor: select-all there
+  // selects the grid, and Delete can clear every cell.
+  var editorShown = function (el) {
+    if (!isEditor(el) || el.disabled) { return false; }
+    if (el.closest && el.closest('.ht_editor_hidden')) { return false; }
+    var holderEl = el.closest && el.closest('.handsontableInputHolder');
+    if (holderEl) {
+      var hs = window.getComputedStyle(holderEl);
+      if (hs && (hs.opacity === '0' || hs.display === 'none' || hs.visibility === 'hidden')) { return false; }
+    }
+    var style = window.getComputedStyle(el);
+    if (style && (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0')) { return false; }
+    var rect = el.getBoundingClientRect();
+    return !!(rect && rect.width >= 2 && rect.height >= 2);
+  };
+  if (cell && active && !secret(active) && !secret(cell)) {
+    cellFocused = active === cell || cell.contains(active);
+    if (cellFocused) {
+      tied = true;
+    } else if (isEditor(active) && !secret(active)) {
+      var ids = ((cell.getAttribute('aria-owns') || '') + ' ' + (cell.getAttribute('aria-controls') || '')).trim().split(/\\s+/);
+      if (active.id && ids.indexOf(active.id) !== -1) {
+        tied = true;
+      } else {
+        var grid = cell.closest('[role="grid"], [role="treegrid"], .ag-root-wrapper, .ag-root, .ht-root-wrapper, .ht-wrapper') || cell.closest('table');
+        var selected = cell.getAttribute('aria-selected') === 'true' ||
+          /(^|\\s)(ag-cell-focus|ag-cell-inline-editing|current)(\\s|$)/.test(cell.className || '');
+        if (grid && selected && grid.contains(active) && grid.contains(cell)) {
+          var a = cell.getBoundingClientRect();
+          var b = active.getBoundingClientRect();
+          tied = !(b.right < a.left || b.left > a.right || b.bottom < a.top || b.top > a.bottom);
+        }
+      }
+    }
+    editorOpen = tied && editorShown(active);
+  }
+  // A control that was already in the cell is not a grid editor opened for
+  // this edit. Enter on it can submit the form that owns it.
+  var permanent = !!(cell && active && cell.contains(active) &&
+    (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') &&
+    !(cell.classList && cell.classList.contains('ag-cell-inline-editing')) &&
+    !(active.closest && active.closest('.ag-cell-inline-editing, .ag-popup-editor, .handsontableInputHolder')));
+  var formOwned = !!(active && active.form);
+  var gridEditor = editorOpen && !permanent && active !== cell && active.isContentEditable !== true;
+  return Promise.resolve(JSON.stringify({
+    cellFocused: cellFocused,
+    editorOpen: editorOpen,
+    focused: tied,
+    formOwned: formOwned,
+    gridEditor: gridEditor,
+    permanent: permanent,
+    success: true,
+    tag: tag
+  }));
+})()`
+}
+
+function buildCellReadScript(expected: string): string {
+  return `(function () {
+${preamble()}
+  // hermes-cell-read
+  var el = holder.aimed;
+  if (!el) { return JSON.stringify({ success: false }); }
+  var control = el;
+  if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') {
+    var inner = el.querySelector && el.querySelector('input, textarea');
+    if (inner && !(el.classList && el.classList.contains('ag-cell-inline-editing'))) { control = inner; }
+  }
+  var secret = !!(control.closest && control.closest('[data-secret]')) ||
+    ((control.getAttribute('type') || '').toLowerCase() === 'password');
+  var value = '';
+  if (control.tagName === 'INPUT' || control.tagName === 'TEXTAREA') { value = String(control.value || ''); }
+  else { value = el.textContent || ''; }
+  var want = ${JSON.stringify(expected)};
+  return JSON.stringify({
+    match: String(value).trim() === String(want).trim(),
+    secret: secret,
+    success: true,
+    value: secret ? '' : value
+  });
+})()`
+}
+
+function buildCellNeighbourScript(remember: boolean): string {
+  return `(function () {
+${preamble()}
+  // hermes-cell-neighbours
+  var cell = holder.aimed;
+  if (!cell) { return JSON.stringify({ success: false }); }
+  var root = cell.closest('[role="grid"], [role="treegrid"], .ag-root-wrapper, .ag-root, .ht-root-wrapper, .ht-wrapper, table') || cell.parentElement;
+  var nodes = root ? root.querySelectorAll('td, th, [role="gridcell"], [role="cell"]') : [];
+  var parts = [];
+  for (var i = 0; i < nodes.length; i++) {
+    if (nodes[i] === cell || cell.contains(nodes[i])) { continue; }
+    parts.push(String(nodes[i].textContent || ''));
+  }
+  var now = parts.join('\\u0001');
+  if (${remember ? 'true' : 'false'}) {
+    holder.neighbours = now;
+    return JSON.stringify({ changed: false, success: true });
+  }
+  return JSON.stringify({ changed: holder.neighbours !== now, success: true });
+})()`
+}
+
+type CellFocus = {
+  cellFocused: boolean
+  editorOpen: boolean
+  focused: boolean
+  formOwned: boolean
+  gridEditor: boolean
+  permanent: boolean
+  tag: string
+}
+
+async function readCellFocus(run: PreviewScriptRunner): Promise<CellFocus> {
+  const probe = await runJson(run, buildCellFocusScript())
+
+  if (probe.kind !== 'answered') {
+    return {
+      cellFocused: false,
+      editorOpen: false,
+      focused: false,
+      formOwned: false,
+      gridEditor: false,
+      permanent: false,
+      tag: 'the page'
+    }
+  }
+
+  const result = probe.result as {
+    cellFocused?: boolean
+    editorOpen?: boolean
+    focused?: boolean
+    formOwned?: boolean
+    gridEditor?: boolean
+    permanent?: boolean
+    tag?: string
+  }
+
+  return {
+    cellFocused: result.cellFocused === true,
+    editorOpen: result.editorOpen === true,
+    focused: result.focused === true,
+    formOwned: result.formOwned === true,
+    gridEditor: result.gridEditor === true,
+    permanent: result.permanent === true,
+    tag: String(result.tag || 'the page')
+  }
+}
+
+const cellOwnsFocus = (focus: CellFocus) => focus.editorOpen || focus.cellFocused || focus.focused
+
+/** Open a grid cell for editing. Select-all is allowed only after this returns
+ *  with an open editor. A focused cell alone gets F2, then double-click, then
+ *  the single-cell Delete or type-over fallback. Focus is re-checked before
+ *  every key. */
+async function activateCell(
+  run: PreviewScriptRunner,
+  input: PreviewInputHandle,
+  text: string,
+  signal?: AbortSignal
+): Promise<{ aborted?: boolean; error?: string; skipFieldEdit?: boolean; typed?: number }> {
+  let focus = await readCellFocus(run)
+
+  if (focus.editorOpen) {
+    return {}
+  }
+
+  if (!cellOwnsFocus(focus)) {
+    return { error: `grid cell is not focused (${focus.tag}); nothing typed` }
+  }
+
+  if (signal?.aborted) {
+    return { aborted: true, typed: 0 }
+  }
+
+  await pressKey(input, 'F2')
+  focus = await readCellFocus(run)
+
+  if (focus.editorOpen) {
+    return {}
+  }
+
+  if (!cellOwnsFocus(focus)) {
+    return { error: `grid cell is not focused (${focus.tag}); nothing typed` }
+  }
+
+  if (signal?.aborted) {
+    return { aborted: true, typed: 0 }
+  }
+
+  await clickAt(input, 2)
+  focus = await readCellFocus(run)
+
+  if (focus.editorOpen) {
+    return {}
+  }
+
+  if (!cellOwnsFocus(focus)) {
+    return { error: `grid cell is not focused (${focus.tag}); nothing typed` }
+  }
+
+  if (signal?.aborted) {
+    return { aborted: true, typed: 0 }
+  }
+
+  // No editor opened. Never select-all here: on a grid that chord can select
+  // every cell, and Delete would then clear them.
+  if (!text) {
+    await pressControlKey(input, 'Delete')
+
+    return { skipFieldEdit: true, typed: 0 }
+  }
+
+  return { skipFieldEdit: true, typed: await typeText(input, text, signal) }
+}
+
+async function readCellMatch(
+  run: PreviewScriptRunner,
+  expected: string
+): Promise<{ match: boolean; ok: boolean; secret: boolean; value: string }> {
+  const trip = await runJson(run, buildCellReadScript(expected))
+
+  if (trip.kind !== 'answered' || !trip.result.success) {
+    return { match: false, ok: false, secret: false, value: '' }
+  }
+
+  const result = trip.result as { match?: boolean; secret?: boolean; value?: string }
+
+  return {
+    match: result.match === true,
+    ok: true,
+    secret: result.secret === true,
+    value: String(result.value || '')
+  }
+}
+
+async function neighboursChanged(run: PreviewScriptRunner, remember: boolean): Promise<boolean> {
+  const trip = await runJson(run, buildCellNeighbourScript(remember))
+
+  return trip.kind === 'answered' && (trip.result as { changed?: boolean }).changed === true
+}
+
+/** After a cell edit, the aimed cell must hold the intended value and the
+ *  other cells in the same grid must be unchanged. */
+async function finishCellEdit(
+  run: PreviewScriptRunner,
+  input: PreviewInputHandle,
+  text: string,
+  submit: boolean
+): Promise<{ enterSent: boolean; error: string | null }> {
+  const focus = await readCellFocus(run)
+  let enterSent = false
+
+  // Enter commits a grid editor. It must not be sent to a permanent control
+  // in the cell, and it must not submit a form unless the caller asked.
+  if (focus.gridEditor && (!focus.formOwned || submit)) {
+    await pressKey(input, 'Enter')
+    enterSent = true
+  }
+
+  const read = await readCellMatch(run, text)
+
+  if (!read.ok) {
+    return { enterSent, error: 'The edit was sent, but the cell could not be read back.' }
+  }
+
+  if (!read.match) {
+    const seen = read.secret ? 'a secret value' : JSON.stringify(read.value)
+
+    return {
+      enterSent,
+      error: `The edit was sent, but the cell read back as ${seen} instead of ${JSON.stringify(text)}.`
+    }
+  }
+
+  if (await neighboursChanged(run, false)) {
+    const seen = read.secret ? 'a secret value' : JSON.stringify(read.value)
+
+    return {
+      enterSent,
+      error: `The edit was sent and the cell read back as ${seen}, but a neighbouring cell changed.`
+    }
+  }
+
+  return { enterSent, error: null }
+}
+
+function buildAimedValueScript(): string {
+  return `(function () {
+${preamble()}
+  var el = holder.aimed;
+  if (!el) { return JSON.stringify({ success: false }); }
+  var secret = !!(el.closest && el.closest('[data-secret]')) ||
+    ((el.getAttribute('type') || '').toLowerCase() === 'password');
+  var value = '';
+  if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') { value = String(el.value || ''); }
+  else { value = el.textContent || ''; }
+  return JSON.stringify({
+    secret: secret,
+    success: true,
+    url: docLocation(),
+    value: secret ? '' : value
+  });
+  function docLocation() {
+    try { return document.location ? document.location.href : ''; } catch (e) { return ''; }
+  }
+})()`
+}
+
+async function readAimedValue(
+  run: PreviewScriptRunner
+): Promise<{ ok: false } | { ok: true; secret: boolean; url: string; value: string }> {
+  const trip = await runJson(run, buildAimedValueScript())
+
+  if (trip.kind !== 'answered' || !trip.result.success) {
+    return { ok: false }
+  }
+
+  const result = trip.result as { secret?: boolean; url?: string; value?: string }
+
+  return {
+    ok: true,
+    secret: result.secret === true,
+    url: String(result.url || ''),
+    value: String(result.value || '')
+  }
+}
+
+async function driveUndo(
+  run: PreviewScriptRunner,
+  input: PreviewInputHandle,
+  takeFocus: () => void
+): Promise<PreviewActResult> {
+  const last = lastEdits.get(activeEditTab)
+
+  if (!last) {
+    return { error: 'Nothing to undo: drive_preview has not edited a field on this page.', success: false }
+  }
+
+  const locate = await runJson(
+    run,
+    buildLocateScript({ kind: 'locate', ref: last.ref, selector: last.selector }, false)
+  )
+
+  if (locate.kind !== 'answered' || !locate.result.success) {
+    lastEdits.delete(activeEditTab)
+
+    return {
+      error: 'The edited element is gone, so nothing was undone. The page may have navigated or re-rendered it away.',
+      success: false
+    }
+  }
+
+  const current = await readAimedValue(run)
+
+  if (!current.ok || current.url !== last.url) {
+    lastEdits.delete(activeEditTab)
+
+    return { error: 'The page navigated after the last edit, so nothing was undone.', success: false }
+  }
+
+  if (last.secret || current.secret) {
+    return {
+      error: 'Undo is not available for a secret field, because its value is not recorded. Nothing was sent.',
+      success: false
+    }
+  }
+
+  if (current.value !== last.after) {
+    return {
+      error: 'The field changed after the last edit, so undo was not sent. That would remove a later change.',
+      success: false
+    }
+  }
+
+  if (!locate.result.point) {
+    return { error: 'Could not work out where the edited element is on screen.', success: false }
+  }
+
+  await glideTo(input, locate.result.point)
+  takeFocus()
+  await clickAt(input)
+
+  const focusError = await undoFocusError(run, input, last.cell)
+
+  if (focusError) {
+    return { error: focusError, success: false }
+  }
+
+  if (last.scripted) {
+    return {
+      error:
+        'The last edit was written by script because real keys could not clear the field, so undo may not restore it. Nothing was sent.',
+      success: false
+    }
+  }
+
+  return restoreWithUndo(run, input, last)
+}
+
+async function undoFocusError(
+  run: PreviewScriptRunner,
+  input: PreviewInputHandle,
+  cell: boolean
+): Promise<string | null> {
+  if (cell) {
+    return focusCellForUndo(run, input)
+  }
+
+  const elsewhere = await focusedElsewhere(run)
+
+  return elsewhere ? `target is not focused (${elsewhere}); nothing undone` : null
+}
+
+/** Focus the edited cell for undo without the Delete fallback, which would
+ *  change the cell before the undo chord is sent. */
+async function focusCellForUndo(run: PreviewScriptRunner, input: PreviewInputHandle): Promise<string | null> {
+  let focus = await readCellFocus(run)
+
+  if (focus.editorOpen || cellOwnsFocus(focus)) {
+    if (focus.editorOpen) {
+      return null
+    }
+
+    await pressKey(input, 'F2')
+    focus = await readCellFocus(run)
+
+    if (focus.editorOpen || cellOwnsFocus(focus)) {
+      return null
+    }
+  }
+
+  return `grid cell is not focused (${focus.tag}); nothing undone`
+}
+
+function undoStep(value: string, last: LastEdit): 'done' | 'partial' | 'unexpected' {
+  if (value === last.previous) {
+    return 'done'
+  }
+
+  if (last.after.startsWith(value) || last.previous.startsWith(value)) {
+    return 'partial'
+  }
+
+  return 'unexpected'
+}
+
+async function restoreWithUndo(
+  run: PreviewScriptRunner,
+  input: PreviewInputHandle,
+  last: LastEdit
+): Promise<PreviewActResult> {
+  let undos = 0
+  let latest = await readAimedValue(run)
+
+  while (undos < UNDO_LIMIT) {
+    const before = latest.ok ? latest.value : ''
+
+    await undoChord(input)
+    undos += 1
+    latest = await readAimedValue(run)
+
+    if (!latest.ok) {
+      return { error: 'Undo was sent, but the field could not be read back.', success: false }
+    }
+
+    const step = undoStep(latest.value, last)
+
+    if (step === 'done') {
+      lastEdits.delete(activeEditTab)
+
+      return {
+        acted: 'undid the last edit',
+        note:
+          undos === 1
+            ? 'One undo restored the previous value.'
+            : `${undos} undos were needed to restore the previous value.`,
+        success: true
+      }
+    }
+
+    if (step === 'unexpected') {
+      return {
+        error: 'Undo produced a value that is not part of the last edit, so it stopped before undoing an older change.',
+        success: false
+      }
+    }
+
+    if (latest.value === before) {
+      break
+    }
+  }
+
+  const gridNote = last.cell
+    ? ' This grid did not restore the previous cell value; grids only undo when the grid itself supports undo.'
+    : ''
+
+  return {
+    error: `Undo did not restore the previous value after ${undos} ${undos === 1 ? 'undo' : 'undos'}.` + gridNote,
+    success: false
+  }
+}
+
+async function typeFocusedTarget(
+  run: PreviewScriptRunner,
+  input: PreviewInputHandle,
+  text: string,
+  cell: boolean,
+  signal?: AbortSignal
+): Promise<{ error?: PreviewActResult; skipFieldEdit: boolean; typed: number }> {
+  if (!cell) {
+    const elsewhere = await focusedElsewhere(run)
+
+    if (elsewhere) {
+      return {
+        error: { error: `target is not focused (${elsewhere}); nothing typed`, success: false },
+        skipFieldEdit: false,
+        typed: 0
+      }
+    }
+
+    return { skipFieldEdit: false, typed: 0 }
+  }
+
+  await neighboursChanged(run, true)
+  const opened = await activateCell(run, input, text, signal)
+
+  if (opened.aborted && signal) {
+    return { error: stoppedType(signal, opened.typed ?? 0, text.length), skipFieldEdit: true, typed: opened.typed ?? 0 }
+  }
+
+  if (opened.error) {
+    return { error: { error: opened.error, success: false }, skipFieldEdit: false, typed: 0 }
+  }
+
+  return { skipFieldEdit: opened.skipFieldEdit === true, typed: opened.typed ?? 0 }
+}
+
+async function rememberEdit(
+  run: PreviewScriptRunner,
+  action: PreviewActAction,
+  cell: boolean,
+  snapshot: Awaited<ReturnType<typeof readAimedValue>>,
+  scripted: boolean
+): Promise<void> {
+  if (!snapshot.ok) {
+    return
+  }
+
+  const after = await readAimedValue(run)
+  const secret = snapshot.secret || (after.ok && after.secret)
+
+  lastEdits.set(activeEditTab, {
+    after: secret || !after.ok ? '' : after.value,
+    cell,
+    previous: secret ? '' : snapshot.value,
+    ref: action.ref,
+    scripted,
+    secret,
+    selector: action.selector,
+    url: snapshot.url
+  })
+}
+
 /** What has focus instead of the located field, or null when the field has it. */
 async function focusedElsewhere(run: PreviewScriptRunner): Promise<null | string> {
   const probe = await runJson(run, buildFocusProbeScript())
@@ -688,56 +1298,21 @@ async function driveAction(
     // not that — refuse unless the located editable is now activeElement,
     // before select-all or any character. A grid cell is the exception: click
     // only selects it, and F2 / double-click / typing opens the editor.
-    let elsewhere = await focusedElsewhere(run)
-    let skipFieldEdit = false
+    const snapshot = await readAimedValue(run)
+    const typed = await typeFocusedTarget(run, input, text, cell, signal)
 
-    if (elsewhere && cell) {
-      await pressKey(input, 'F2')
-      elsewhere = await focusedElsewhere(run)
-
-      if (elsewhere) {
-        await clickAt(input, 2)
-        elsewhere = await focusedElsewhere(run)
-      }
-
-      // Many grids clear the selected cell on Delete without entering edit.
-      if (elsewhere && !text) {
-        await pressControlKey(input, 'Delete')
-        skipFieldEdit = true
-        elsewhere = null
-      } else if (elsewhere && text) {
-        // Excel-like grids replace the cell when the first character arrives.
-        // Do not select-all here: the cell is not an editor, and that chord
-        // would highlight the page.
-        const typed = await typeText(input, text, signal)
-        skipFieldEdit = true
-        elsewhere = null
-
-        if (signal?.aborted) {
-          return stoppedType(signal, typed, text.length)
-        }
-      }
+    if (typed.error) {
+      return typed.error
     }
 
-    if (elsewhere) {
-      return {
-        error: `target is not focused (${elsewhere}); nothing typed`,
-        success: false
-      }
-    }
+    const skipFieldEdit = typed.skipFieldEdit
+    const typedIntoCell = typed.typed
 
     if (signal?.aborted) {
-      return stoppedType(signal, 0, text.length)
+      return stoppedType(signal, typedIntoCell, text.length)
     }
 
-    // Select-and-replace the field's existing value. This is the one spot that
-    // survives a controlled React input re-rendering on focus/click: settle
-    // first, verify the select actually cleared the field, and if the page
-    // threw the selection away we empty it with End+Backspace instead of
-    // typing over — never append to stale content. If real keystrokes cannot
-    // clear a masked field at all (money/date/number masks keep refilling it),
-    // fall back to setting the value directly through the DOM.
-    const outcome = skipFieldEdit ? { typed: text.length } : await setFocusedField(run, input, text, signal)
+    const outcome = skipFieldEdit ? { typed: typedIntoCell } : await setFocusedField(run, input, text, signal)
 
     if (outcome.error) {
       return { error: outcome.error, success: false }
@@ -747,7 +1322,21 @@ async function driveAction(
       return stoppedType(signal, outcome.typed, text.length)
     }
 
-    if (action.submit) {
+    let enterSent = false
+
+    if (cell) {
+      const finished = await finishCellEdit(run, input, text, action.submit === true)
+
+      if (finished.error) {
+        return { error: finished.error, success: false }
+      }
+
+      enterSent = finished.enterSent
+    }
+
+    await rememberEdit(run, action, cell, snapshot, outcome.scripted === true)
+
+    if (action.submit && !enterSent) {
       await pressKey(input, 'Enter')
     }
   } else if (action.kind === 'press') {
@@ -884,6 +1473,7 @@ export async function actOnActivePreview(
     }
 
     handle[nav]()
+    lastEdits.delete(activePreviewTabFor(owner)?.id || '')
 
     // Navigation is fire-and-forget through the webview; the new document has
     // its own refs, so the agent has to re-inventory either way.
@@ -897,6 +1487,7 @@ export async function actOnActivePreview(
   }
 
   const tabId = activePreviewTabFor(owner)?.id
+  activeEditTab = tabId || ''
   const mayAct = tabId ? previewAccess(owner, tabId) : () => true
 
   // Asked before every script and input event: the page was looked up once, and
@@ -978,6 +1569,14 @@ async function actWithChannels(
     }
 
     return trip.kind === 'answered' ? trip.result : { acted: typed.kind, note: NAVIGATED, success: true }
+  }
+
+  if (typed.kind === 'undo') {
+    if (!input) {
+      return { error: 'Undo needs a live page that can receive real key input.', success: false }
+    }
+
+    return driveUndo(run, input, takeFocus)
   }
 
   if (input && DRIVEN.indexOf(typed.kind) !== -1) {

@@ -940,10 +940,16 @@ describe('actOnActivePreview (drive_preview tool)', () => {
 
     cleanups.push(
       registerPreviewScriptRunner(tabId, async code =>
-        code.includes('hermes-focus-probe')
-          ? JSON.stringify({ focused: true, success: true, tag: 'DIV' })
-          : code.includes('document.activeElement')
-            ? JSON.stringify({ success: true, field: true, len: fieldLen })
+        code.includes('hermes-cell-focus')
+          ? JSON.stringify({ cellFocused: true, editorOpen: true, focused: true, success: true, tag: 'DIV' })
+          : code.includes('hermes-cell-read')
+            ? JSON.stringify({ match: fieldLen === 0, success: true, value: '' })
+          : code.includes('hermes-cell-neighbours')
+            ? JSON.stringify({ changed: false, success: true })
+          : code.includes('hermes-focus-probe')
+            ? JSON.stringify({ focused: true, success: true, tag: 'DIV' })
+            : code.includes('document.activeElement')
+              ? JSON.stringify({ success: true, field: true, len: fieldLen })
             : code.includes('"kind":"locate"')
               ? JSON.stringify({
                   acted: 'looking at cell "Amount"',
@@ -972,9 +978,15 @@ describe('actOnActivePreview (drive_preview tool)', () => {
 
     cleanups.push(
       registerPreviewScriptRunner(tabId, async code =>
-        code.includes('hermes-focus-probe')
-          ? JSON.stringify({ focused: false, success: true, tag: 'TD' })
-          : code.includes('"kind":"locate"')
+        code.includes('hermes-cell-focus')
+          ? JSON.stringify({ cellFocused: true, editorOpen: false, focused: true, success: true, tag: 'TD' })
+          : code.includes('hermes-cell-read')
+            ? JSON.stringify({ match: true, success: true, value: '' })
+          : code.includes('hermes-cell-neighbours')
+            ? JSON.stringify({ changed: false, success: true })
+          : code.includes('hermes-focus-probe')
+            ? JSON.stringify({ focused: false, success: true, tag: 'TD' })
+            : code.includes('"kind":"locate"')
             ? JSON.stringify({
                 acted: 'looking at cell "Qty"',
                 cell: true,
@@ -1023,5 +1035,518 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     expect(
       send.mock.calls.map(([event]) => event).some(event => event.type === 'keyDown' && event.keyCode === 'Escape')
     ).toBe(true)
+  })
+
+  const withLivePage = (html: string) => {
+    document.body.innerHTML = html
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
+      bottom: 40,
+      height: 40,
+      left: 0,
+      right: 40,
+      top: 0,
+      width: 40,
+      x: 0,
+      y: 0,
+      toJSON: () => ({})
+    })
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+      callback(0)
+
+      return 1
+    })
+    const send = vi.fn()
+    const tabId = openBrowserTab()
+    let selected = false
+    let undoValue: string | null = null
+    const valueOf = (el: HTMLElement) =>
+      el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? (el as HTMLInputElement).value : el.textContent || ''
+    const write = (el: HTMLElement, value: string) => {
+      if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+        ;(el as HTMLInputElement).value = value
+      } else {
+        el.textContent = value
+      }
+    }
+
+    const applyLiveKey = (el: HTMLElement, e: { keyCode?: string; modifiers?: string[]; type: string }) => {
+      if (e.type === 'keyDown' && e.modifiers?.length && e.keyCode === 'z' && undoValue !== null) {
+        write(el, undoValue)
+        undoValue = null
+      } else if (e.type === 'keyDown' && e.modifiers?.length && e.keyCode === 'a') {
+        selected = valueOf(el).length > 0
+      } else if (
+        e.type === 'keyDown' &&
+        e.keyCode === 'Delete' &&
+        (selected || el.tagName === 'TD' || el.getAttribute('role') === 'gridcell')
+      ) {
+        undoValue = undoValue ?? valueOf(el)
+        write(el, '')
+        selected = false
+      } else if (e.type === 'char' && e.keyCode && e.keyCode.length === 1) {
+        typeLiveChar(el, e.keyCode)
+      }
+    }
+
+    const typeLiveChar = (el: HTMLElement, key: string) => {
+      undoValue = undoValue ?? valueOf(el)
+      const cellOnly = (el.tagName === 'TD' || el.getAttribute('role') === 'gridcell') && !el.isContentEditable
+      const replace = selected || (cellOnly && !el.dataset.typed)
+
+      if (cellOnly) {
+        el.dataset.typed = '1'
+      }
+
+      write(el, (replace ? '' : valueOf(el)) + key)
+      selected = false
+    }
+
+    send.mockImplementation((e: { keyCode?: string; modifiers?: string[]; type: string }) => {
+      if (e.type === 'mouseDown') {
+        const node = document.body.querySelector('[contenteditable], td, input, textarea') as HTMLElement | null
+        node?.focus?.()
+        ;(window as unknown as { __hermesHit?: { tag: string; trusted: boolean } }).__hermesHit = {
+          tag: node?.tagName || '?',
+          trusted: true
+        }
+
+        return
+      }
+
+      const el = document.activeElement as HTMLElement | null
+
+      if (el) {
+        applyLiveKey(el, e)
+      }
+    })
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code => {
+        const raw = new Function('return ' + code)()
+
+        return types.isPromise(raw) ? await raw : raw
+      })
+    )
+    cleanups.push(registerPreviewInput(tabId, { focus: vi.fn(), send }))
+
+    return {
+      restore: () => {
+        raf.mockRestore()
+        rect.mockRestore()
+        document.body.replaceChildren()
+        delete (window as unknown as { __hermesActHolder?: unknown }).__hermesActHolder
+      },
+      send
+    }
+  }
+
+  it('refuses cell typing when the click focused another field', async () => {
+    const page = withLivePage(
+      '<table><tr><td id="qty" role="gridcell" aria-label="Qty" tabindex="0">12</td></tr></table><input id="other" value="stay" />'
+    )
+    const other = document.getElementById('other') as HTMLInputElement
+    page.send.mockImplementation((e: { type: string }) => {
+      if (e.type === 'mouseDown') {
+        other.focus()
+        ;(window as unknown as { __hermesHit?: { tag: string; trusted: boolean } }).__hermesHit = {
+          tag: 'TD',
+          trusted: true
+        }
+      }
+    })
+
+    try {
+      const result = await actOnActivePreview({ kind: 'type', selector: '#qty', text: '15' })
+
+      expect(result.success).toBe(false)
+      expect(result.error).toMatch(/not focused|nothing typed/i)
+      expect(other.value).toBe('stay')
+      expect(document.getElementById('qty')!.textContent).toBe('12')
+      expect(page.send.mock.calls.map(([event]) => event).filter(event => event.type === 'keyDown')).toEqual([])
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('undo restores the previous input value', async () => {
+    const page = withLivePage('<input id="price" value="9.99" />')
+
+    try {
+      expect((await actOnActivePreview({ kind: 'type', selector: '#price', text: '12' })).success).toBe(true)
+      const undone = await actOnActivePreview({ kind: 'undo' })
+
+      expect(undone.success).toBe(true)
+      expect((document.getElementById('price') as HTMLInputElement).value).toBe('9.99')
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('refuses undo when nothing was edited', async () => {
+    withDrivenPane()
+    const result = await actOnActivePreview({ kind: 'undo' })
+
+    expect(result.success).toBe(false)
+    expect(result.error).toMatch(/nothing to undo/i)
+  })
+
+  const selectAllSent = (send: ReturnType<typeof vi.fn>) =>
+    send.mock.calls.some(
+      ([event]) => event.type === 'keyDown' && event.keyCode === 'a' && Array.isArray(event.modifiers) && event.modifiers.length > 0
+    )
+
+  const withWipeGrid = () => {
+    const page = withLivePage(
+      '<table><tr>' +
+        '<td id="a" role="gridcell" aria-label="A" tabindex="0">11</td>' +
+        '<td id="b" role="gridcell" aria-label="B" tabindex="0">22</td>' +
+        '</tr><tr>' +
+        '<td id="c" role="gridcell" aria-label="C" tabindex="0">33</td>' +
+        '<td id="d" role="gridcell" aria-label="D" tabindex="0">44</td>' +
+        '</tr></table>'
+    )
+    let wipe = false
+    const inner = page.send.getMockImplementation()!
+
+    page.send.mockImplementation((event: { keyCode?: string; modifiers?: string[]; type: string }) => {
+      const active = document.activeElement
+      const editing =
+        !!active &&
+        (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || (active as HTMLElement).isContentEditable)
+
+      if (event.type === 'mouseDown') {
+        document.getElementById('a')?.focus()
+        ;(window as unknown as { __hermesHit?: { tag: string; trusted: boolean } }).__hermesHit = {
+          tag: 'TD',
+          trusted: true
+        }
+
+        return
+      }
+
+      if (event.type === 'keyDown' && event.keyCode === 'a' && event.modifiers?.length && !editing) {
+        wipe = true
+      }
+
+      if (event.type === 'keyDown' && event.keyCode === 'Delete' && wipe) {
+        for (const id of ['a', 'b', 'c', 'd']) {
+          document.getElementById(id)!.textContent = ''
+        }
+
+        wipe = false
+
+        return
+      }
+
+      inner(event)
+    })
+
+    return page
+  }
+
+  it('never sends select-all to a focused grid cell that has no open editor', async () => {
+    const page = withWipeGrid()
+
+    try {
+      await actOnActivePreview({ kind: 'type', selector: '#a', text: '15' })
+
+      expect(selectAllSent(page.send)).toBe(false)
+      expect(document.getElementById('b')!.textContent).toBe('22')
+      expect(document.getElementById('c')!.textContent).toBe('33')
+      expect(document.getElementById('d')!.textContent).toBe('44')
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('opens a grid editor with F2 and then replaces only that cell', async () => {
+    const page = withWipeGrid()
+    const cell = document.getElementById('a')!
+    const inner = page.send.getMockImplementation()!
+
+    page.send.mockImplementation((event: { keyCode?: string; type: string }) => {
+      if (event.type === 'keyDown' && event.keyCode === 'F2') {
+        const editor = document.createElement('input')
+        editor.id = 'editor'
+        editor.value = cell.textContent || ''
+        cell.classList.add('ag-cell-inline-editing')
+        cell.appendChild(editor)
+        editor.focus()
+
+        return
+      }
+
+      if (event.keyCode === 'Enter') {
+        const editor = document.getElementById('editor') as HTMLInputElement | null
+
+        if (event.type === 'keyDown' && editor) {
+          cell.textContent = editor.value
+        }
+
+        return
+      }
+
+      inner(event)
+    })
+
+    try {
+      const result = await actOnActivePreview({ kind: 'type', selector: '#a', text: '15' })
+
+      expect(keyDowns(page.send)).toContain('F2')
+      expect(result.success).toBe(true)
+      expect(cell.textContent).toBe('15')
+      expect(document.getElementById('b')!.textContent).toBe('22')
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('clears one grid cell with Delete when F2 and double-click open no editor', async () => {
+    const page = withWipeGrid()
+
+    try {
+      const result = await actOnActivePreview({ kind: 'type', selector: '#a', text: '' })
+
+      expect(selectAllSent(page.send)).toBe(false)
+      expect(keyDowns(page.send)).toContain('F2')
+      expect(keyDowns(page.send)).toContain('Delete')
+      expect(result.success).toBe(true)
+      expect(document.getElementById('a')!.textContent).toBe('')
+      expect(document.getElementById('b')!.textContent).toBe('22')
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('types over one grid cell when no editor opens, without select-all', async () => {
+    const page = withWipeGrid()
+
+    try {
+      const result = await actOnActivePreview({ kind: 'type', selector: '#a', text: '15' })
+
+      expect(selectAllSent(page.send)).toBe(false)
+      expect(result.success).toBe(true)
+      expect(document.getElementById('a')!.textContent).toBe('15')
+      expect(document.getElementById('b')!.textContent).toBe('22')
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('stops a cell edit when the action is aborted', async () => {
+    const page = withWipeGrid()
+    const controller = new AbortController()
+    const inner = page.send.getMockImplementation()!
+
+    page.send.mockImplementation((event: { keyCode?: string; type: string }) => {
+      inner(event)
+
+      if (event.type === 'keyDown' && event.keyCode === 'F2') {
+        controller.abort('interrupted')
+      }
+    })
+
+    try {
+      const result = await actOnActivePreview({ kind: 'type', selector: '#a', text: 'abcdef' }, controller.signal)
+
+      expect(result.success).toBe(false)
+      expect(result.error).toMatch(/interrupt/i)
+      expect(charKeys(page.send)).toEqual([])
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('refuses undo when the field changed after the last edit', async () => {
+    const page = withLivePage('<input id="price" value="9.99" />')
+
+    try {
+      expect((await actOnActivePreview({ kind: 'type', selector: '#price', text: '12' })).success).toBe(true)
+      ;(document.getElementById('price') as HTMLInputElement).value = 'someone-else'
+      const undone = await actOnActivePreview({ kind: 'undo' })
+
+      expect(undone.success).toBe(false)
+      expect(undone.error).toMatch(/later|changed after/i)
+      expect(page.send.mock.calls.some(([event]) => event.type === 'keyDown' && event.keyCode === 'z')).toBe(false)
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('refuses undo on a secret field and never returns its value', async () => {
+    const page = withLivePage('<input id="pw" type="password" value="Made-Up-Secret-123" />')
+
+    try {
+      const typed = await actOnActivePreview({ kind: 'type', selector: '#pw', text: 'Made-Up-Secret-456' })
+      const undone = await actOnActivePreview({ kind: 'undo' })
+
+      expect(typed.success).toBe(true)
+      expect(undone.success).toBe(false)
+      expect(undone.error).toMatch(/secret/i)
+      expect(JSON.stringify({ typed, undone })).not.toContain('Made-Up-Secret')
+      expect(page.send.mock.calls.some(([event]) => event.type === 'keyDown' && event.keyCode === 'z')).toBe(false)
+    } finally {
+      page.restore()
+    }
+  })
+
+  const withFormCell = () => {
+    const page = withLivePage(
+      '<form id="sheet"><table><tr>' +
+        '<td id="qty" role="gridcell" aria-label="Qty"><input id="qty-input" value="12" /></td>' +
+        '<td id="note" role="gridcell">keep</td>' +
+        '</tr></table></form>'
+    )
+    let submits = 0
+    document.getElementById('sheet')!.addEventListener('submit', event => {
+      event.preventDefault()
+      submits += 1
+    })
+    const inner = page.send.getMockImplementation()!
+
+    page.send.mockImplementation((event: { keyCode?: string; type: string }) => {
+      const field = document.getElementById('qty-input') as HTMLInputElement
+
+      if (event.type === 'mouseDown') {
+        field.focus()
+        ;(window as unknown as { __hermesHit?: { tag: string; trusted: boolean } }).__hermesHit = {
+          tag: 'TD',
+          trusted: true
+        }
+
+        return
+      }
+
+      if (event.type === 'keyDown' && event.keyCode === 'Enter' && field.form) {
+        field.form.requestSubmit()
+      }
+
+      inner(event)
+    })
+
+    return { page, submits: () => submits }
+  }
+
+  it('types into a form input inside a cell without submitting the form', async () => {
+    const form = withFormCell()
+
+    try {
+      const result = await actOnActivePreview({ kind: 'type', selector: '#qty', text: '15' })
+
+      expect(form.submits()).toBe(0)
+      expect(result.success).toBe(true)
+      expect((document.getElementById('qty-input') as HTMLInputElement).value).toBe('15')
+      expect(document.getElementById('note')!.textContent).toBe('keep')
+    } finally {
+      form.page.restore()
+    }
+  })
+
+  it('submits a form cell exactly once when submit is requested', async () => {
+    const form = withFormCell()
+
+    try {
+      const result = await actOnActivePreview({ kind: 'type', selector: '#qty', submit: true, text: '15' })
+
+      expect(result.success).toBe(true)
+      expect(form.submits()).toBe(1)
+      expect((document.getElementById('qty-input') as HTMLInputElement).value).toBe('15')
+    } finally {
+      form.page.restore()
+    }
+  })
+
+  it('still commits a grid editor that opened for the edit', async () => {
+    const page = withWipeGrid()
+    const cell = document.getElementById('a')!
+    const inner = page.send.getMockImplementation()!
+    let commits = 0
+
+    page.send.mockImplementation((event: { keyCode?: string; type: string }) => {
+      if (event.type === 'keyDown' && event.keyCode === 'F2') {
+        const editor = document.createElement('input')
+        editor.id = 'editor'
+        editor.value = cell.textContent || ''
+        cell.classList.add('ag-cell-inline-editing')
+        cell.appendChild(editor)
+        editor.focus()
+
+        return
+      }
+
+      if (event.keyCode === 'Enter') {
+        const editor = document.getElementById('editor') as HTMLInputElement | null
+
+        if (event.type === 'keyDown' && editor) {
+          commits += 1
+          cell.textContent = editor.value
+        }
+
+        return
+      }
+
+      inner(event)
+    })
+
+    try {
+      const result = await actOnActivePreview({ kind: 'type', selector: '#a', text: '15' })
+
+      expect(result.success).toBe(true)
+      expect(commits).toBe(1)
+      expect(cell.textContent).toBe('15')
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('says the edit was sent when the grid formats the value it reads back', async () => {
+    const page = withLivePage(
+      '<table><tr><td id="qty" role="gridcell" aria-label="Qty" tabindex="0">12</td></tr></table>'
+    )
+    const inner = page.send.getMockImplementation()!
+
+    page.send.mockImplementation((event: { keyCode?: string; type: string }) => {
+      inner(event)
+
+      if (event.type === 'char' && document.getElementById('qty')!.textContent === '99') {
+        document.getElementById('qty')!.textContent = '$99.00'
+      }
+    })
+
+    try {
+      const result = await actOnActivePreview({ kind: 'type', selector: '#qty', text: '99' })
+
+      expect(result.success).toBe(false)
+      expect(result.error).toMatch(/edit was sent/i)
+      expect(result.error).toContain('$99.00')
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('says the edit was sent when a computed neighbour changes', async () => {
+    const page = withLivePage(
+      '<table><tr>' +
+        '<td id="qty" role="gridcell" aria-label="Qty" tabindex="0">12</td>' +
+        '<td id="total" role="gridcell">12</td>' +
+        '</tr></table>'
+    )
+    const inner = page.send.getMockImplementation()!
+
+    page.send.mockImplementation((event: { keyCode?: string; type: string }) => {
+      inner(event)
+      document.getElementById('total')!.textContent = document.getElementById('qty')!.textContent
+    })
+
+    try {
+      const result = await actOnActivePreview({ kind: 'type', selector: '#qty', text: '15' })
+
+      expect(document.getElementById('qty')!.textContent).toBe('15')
+      expect(result.success).toBe(false)
+      expect(result.error).toMatch(/edit was sent/i)
+      expect(result.error).toMatch(/neighbour/i)
+    } finally {
+      page.restore()
+    }
   })
 })
