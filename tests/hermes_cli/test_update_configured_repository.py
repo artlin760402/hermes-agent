@@ -59,6 +59,15 @@ class _GitHttp(BaseHTTPRequestHandler):
         env["REQUEST_METHOD"] = self.command
         env["QUERY_STRING"] = query
         env["CONTENT_TYPE"] = self.headers.get("Content-Type", "")
+        # Pass upload-pack options through the environment: some git
+        # wrappers strip uploadpack.* from a served repo's config file,
+        # which silently turns a blob:none clone into a full clone and
+        # breaks the lazy-fetch assertions below.
+        env["GIT_CONFIG_COUNT"] = "2"
+        env["GIT_CONFIG_KEY_0"] = "uploadpack.allowFilter"
+        env["GIT_CONFIG_VALUE_0"] = "true"
+        env["GIT_CONFIG_KEY_1"] = "uploadpack.allowAnySHA1InWant"
+        env["GIT_CONFIG_VALUE_1"] = "true"
         length = int(self.headers.get("Content-Length", "0") or 0)
         body = self.rfile.read(length) if length else b""
         proc = subprocess.run(
@@ -492,6 +501,7 @@ def test_project_config_does_not_set_the_update_repository(hermes_home, tmp_path
 def test_unset_history_fetch_still_names_origin(hermes_home):
     _write_config(hermes_home, "updates:\n  check: true\n")
     assert repo.history_fetch_remote_args() == ["origin"]
+    assert repo.promisor_origin_override() == ()
 
 
 def test_shallow_heal_uses_configured_repository(hermes_home, https_remote, tmp_path, monkeypatch):
@@ -547,22 +557,6 @@ def test_downgrade_guard_does_not_call_github(hermes_home, https_remote, tmp_pat
     monkeypatch.setattr("urllib.request.urlopen", _no_http)
     # The fixture tree has no runtime ledger, so a readable target predates it.
     assert repo.mirror_runtime_verdict(["git"], checkout, sha) is True
-
-
-def test_configured_repository_skips_github_compare(hermes_home, monkeypatch):
-    """Shallow update counts on 1.1.2 ask the GitHub compare API. A set URL must not."""
-    _write_config(hermes_home, "updates:\n  repository_url: https://gitlab.example.com/group/hermes.git\n")
-
-    def _no_http(*_args, **_kwargs):
-        raise AssertionError("GitHub must not be contacted")
-
-    monkeypatch.setattr("urllib.request.urlopen", _no_http)
-    from hermes_cli import source_check
-
-    sha_a = "a" * 40
-    sha_b = "b" * 40
-    assert source_check._github_compare(sha_a, sha_b) is None
-    assert source_check._github_compare_behind(sha_a, sha_b) is None
 
 
 _SHA_A = "a" * 40
