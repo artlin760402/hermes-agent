@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { commandLineIsHermesRuntime } from './hermes-process'
+import { commandLineIsHermesRuntime, isHermesProcess } from './hermes-process'
 
 // HX003: process identity comes from a whole argv TOKEN, never an argv substring.
 describe('commandLineIsHermesRuntime (HX003 token matching)', () => {
@@ -42,5 +42,16 @@ describe('commandLineIsHermesRuntime (HX003 token matching)', () => {
     expect(commandLineIsHermesRuntime('/opt/hermes-tool/foo gateway run')).toBe(false)
     // `-p gateway` is a profile value, not a subcommand.
     expect(commandLineIsHermesRuntime('python -m hermes_cli.main -p gateway chat')).toBe(false)
+  })
+})
+
+// CWE-78: a pid is validated as a positive integer and passed to `ps` as argv,
+// never interpolated into a shell string.
+describe('isHermesProcess pid validation', () => {
+  it('rejects non-positive and non-integer pids without spawning', () => {
+    expect(isHermesProcess(0)).toBe(false)
+    expect(isHermesProcess(-1)).toBe(false)
+    expect(isHermesProcess(1.5)).toBe(false)
+    expect(isHermesProcess(Number.NaN)).toBe(false)
   })
 })

@@ -34340,6 +34340,18 @@
             "default": null,
             "title": "Allow Shortcut"
           },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count"
+          },
           "vault": {
             "anyOf": [
               {

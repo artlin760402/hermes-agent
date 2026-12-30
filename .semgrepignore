@@ -1,0 +1,3 @@
+# Intentional CodeQL detection canaries (wrong on purpose; see .github/codeql/canaries/README.md).
+# The regular CodeQL scan already paths-ignores this directory; exclude it from Semgrep/bandit SAST too.
+.github/codeql/canaries/

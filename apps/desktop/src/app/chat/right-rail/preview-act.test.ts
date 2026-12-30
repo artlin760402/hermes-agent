@@ -308,12 +308,17 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     const isSelectAll = (e: { type: string; keyCode: string; modifiers?: string[] }) =>
       e.type === 'keyDown' && e.keyCode === 'a' && !!e.modifiers?.length
 
+    let selected = false
+
     send.mockImplementation((e: { type: string; keyCode: string; modifiers?: string[] }) => {
       if (isSelectAll(e)) {
-        if (opts.selectWorks && opts.clearable) {
-          fieldLen = 0
-        }
+        selected = opts.selectWorks
+        return
+      }
 
+      if (e.type === 'keyDown' && e.keyCode === 'Delete' && selected && opts.clearable) {
+        fieldLen = 0
+        selected = false
         return
       }
 
@@ -361,8 +366,9 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     await actOnActivePreview({ kind: 'type', ref: '@e1', text: 'hi' })
     const keys = keyDowns(send)
 
-    // Select-all cleared it on the first pass (len read back as 0) — no End or
-    // Backspace fallback should fire, and the typed chars should just land.
+    // Select-all + Delete emptied it on the first pass — no End or Backspace
+    // fallback should fire, and the typed chars should just land.
+    expect(keys).toContain('Delete')
     expect(keys).not.toContain('End')
     expect(keys).not.toContain('Backspace')
     expect(charKeys(send)).toEqual(['h', 'i'])
@@ -374,9 +380,9 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     await actOnActivePreview({ kind: 'type', ref: '@e1', text: 'hi' })
     const keys = keyDowns(send)
 
-    // select-all did nothing (the page replaced the node), so the driver must
-    // End + Backspace the whole old value (4 chars) before typing — and never
-    // append onto stale content.
+    // select-all did nothing (the page replaced the node), so Delete cannot
+    // empty it and the driver must End + Backspace the whole old value
+    // (4 chars) before typing — and never append onto stale content.
     expect(keys.filter(k => k === 'Backspace').length).toBeGreaterThanOrEqual(4)
     expect(charKeys(send)).toEqual(['h', 'i'])
   })
@@ -857,6 +863,113 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     expect(
       opted.mock.calls.map(([event]) => event).some(event => event.type === 'keyDown' && event.keyCode === 'x')
     ).toBe(true)
+  })
+
+  it('clears a long field with select-all and one Delete, not one Backspace per character', async () => {
+    const send = withTypingPane({ initial: 40, selectWorks: true, clearable: true })
+
+    const result = await actOnActivePreview({ kind: 'type', ref: '@e1', text: '' })
+    const keys = keyDowns(send)
+
+    expect(result.success).toBe(true)
+    expect(result.acted).toMatch(/^cleared /)
+    expect(keys.filter(k => k === 'Delete').length).toBe(1)
+    expect(keys.filter(k => k === 'Backspace').length).toBe(0)
+    expect(charKeys(send)).toEqual([])
+  })
+
+  it('clears a contenteditable field the same way, without per-character Backspace', async () => {
+    const tabId = openBrowserTab()
+    const send = vi.fn()
+    let fieldLen = 24
+    let selected = false
+
+    send.mockImplementation((e: { type: string; keyCode: string; modifiers?: string[] }) => {
+      if (e.type === 'keyDown' && e.keyCode === 'a' && e.modifiers?.length) {
+        selected = true
+        return
+      }
+
+      if (e.type === 'keyDown' && e.keyCode === 'Delete' && selected) {
+        fieldLen = 0
+        selected = false
+      }
+    })
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code =>
+        code.includes('hermes-focus-probe')
+          ? JSON.stringify({ focused: true, success: true, tag: 'DIV' })
+          : code.includes('document.activeElement')
+            ? JSON.stringify({ success: true, field: true, len: fieldLen })
+            : code.includes('"kind":"locate"')
+              ? JSON.stringify({
+                  acted: 'looking at cell "Amount"',
+                  cell: true,
+                  point: { x: 40, y: 20 },
+                  success: true,
+                  tag: 'DIV',
+                  typable: true
+                })
+              : JSON.stringify({ elements: [], hit: { tag: 'DIV', trusted: true }, success: true })
+      )
+    )
+    cleanups.push(registerPreviewInput(tabId, { focus: vi.fn(), send }))
+
+    const result = await actOnActivePreview({ kind: 'type', ref: 'cel-amount', text: '' })
+
+    expect(result.success).toBe(true)
+    expect(keyDowns(send).filter(k => k === 'Backspace')).toEqual([])
+    expect(keyDowns(send)).toContain('Delete')
+    expect(fieldLen).toBe(0)
+  })
+
+  it('clears a grid cell with Delete when the cell is selected but not yet editing', async () => {
+    const tabId = openBrowserTab()
+    const send = vi.fn()
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code =>
+        code.includes('hermes-focus-probe')
+          ? JSON.stringify({ focused: false, success: true, tag: 'TD' })
+          : code.includes('"kind":"locate"')
+            ? JSON.stringify({
+                acted: 'looking at cell "Qty"',
+                cell: true,
+                point: { x: 16, y: 16 },
+                success: true,
+                tag: 'TD',
+                typable: false
+              })
+            : JSON.stringify({ elements: [], hit: { tag: 'TD', trusted: true }, success: true })
+      )
+    )
+    cleanups.push(registerPreviewInput(tabId, { focus: vi.fn(), send }))
+
+    const result = await actOnActivePreview({ kind: 'type', ref: 'cel-qty', text: '' })
+
+    expect(result.success).toBe(true)
+    expect(keyDowns(send)).toContain('F2')
+    expect(keyDowns(send)).toContain('Delete')
+    expect(keyDowns(send).filter(k => k === 'Backspace')).toEqual([])
+  })
+
+  it('repeats a press count times in one call', async () => {
+    const send = withPressedPane('INPUT')
+
+    expect((await actOnActivePreview({ count: 3, key: 'Backspace', kind: 'press', ref: 'inp-name' })).success).toBe(
+      true
+    )
+    expect(keyDowns(send).filter(k => k === 'Backspace')).toHaveLength(3)
+  })
+
+  it('still refuses a repeated printable press on body', async () => {
+    const send = withPressedPane('BODY')
+    const result = await actOnActivePreview({ count: 5, key: 'x', kind: 'press', selector: 'body' })
+
+    expect(result.success).toBe(false)
+    expect(result.error).toMatch(/shortcut/i)
+    expect(keyEvents(send)).toEqual([])
   })
 
   it('still presses a named key on body', async () => {

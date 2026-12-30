@@ -115,8 +115,8 @@ export function actInPageCore(
       'a[href], button, input:not([type="hidden"]), select, textarea, summary, label[for], ' +
         '[role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="tab"], ' +
         '[role="menuitem"], [role="switch"], [role="option"], [role="combobox"], [role="searchbox"], ' +
-        '[role="textbox"], [contenteditable=""], [contenteditable="true"], [onclick], ' +
-        '[tabindex]:not([tabindex="-1"])'
+        '[role="textbox"], [role="gridcell"], [role="cell"], [contenteditable=""], [contenteditable="true"], [onclick], ' +
+        'td[tabindex], th[tabindex], [tabindex]:not([tabindex="-1"])'
     )
 
     for (const el of candidates) {
@@ -491,15 +491,20 @@ export function actInPageCore(
 
     const spot = pointAt(el)
     const tag = el.tagName
+    const role = (el.getAttribute('role') || '').toLowerCase()
+    const cell = role === 'gridcell' || role === 'cell' || tag === 'TD' || tag === 'TH'
 
     return answer({
       acted: 'looking at ' + describe(el),
+      cell,
       point: { x: spot.clientX, y: spot.clientY },
       success: true,
       tag,
       // Real typing starts with a select-all to clear the field. On anything
       // that is not a field that gesture selects the paragraph under it
       // instead, which is how the agent ended up highlighting whole pages.
+      // Grid cells are not typable until activated, but `type` may still
+      // target them: the driver clicks, then Delete / F2 / double-click.
       typable: tag === 'TEXTAREA' || tag === 'INPUT' || el.isContentEditable === true
     })
   }
@@ -566,7 +571,12 @@ export function actInPageCore(
       // real editing pipeline the frameworks subscribe to (#98048).
       // ExecCommand is still supported in Chromium webviews (Electron ≥ 33).
       try {
-        document.execCommand('insertText', false, text)
+        document.execCommand('selectAll', false)
+        if (!text) {
+          document.execCommand('delete', false)
+        } else {
+          document.execCommand('insertText', false, text)
+        }
       } catch {
         // Fallback: direct textContent write + explicit InputEvent for
         // environments where execCommand fails (about:blank, some sandboxed
@@ -589,6 +599,15 @@ export function actInPageCore(
       }
     } else if (el.tagName === 'SELECT') {
       return fail(describe(el) + ' is a dropdown — click it and click the option you want.')
+    } else if (
+      el.tagName === 'TD' ||
+      el.tagName === 'TH' ||
+      el.getAttribute('role') === 'gridcell' ||
+      el.getAttribute('role') === 'cell'
+    ) {
+      // Scripted fallback for a cell the real-input driver could not edit:
+      // write the visible text so a clear/replace still lands.
+      el.textContent = text
     } else {
       return fail(describe(el) + ' is not a text field.')
     }
@@ -651,10 +670,17 @@ export function actInPageCore(
     const init = { bubbles: true, cancelable: true, code: key.length === 1 ? 'Key' + key.toUpperCase() : key, key }
 
     el.focus()
-    el.dispatchEvent(new KeyboardEvent('keydown', init))
-    el.dispatchEvent(new KeyboardEvent('keyup', init))
+    const times = Math.max(1, Math.min(100, Math.floor(Number(action.count) || 1)))
 
-    return answer({ acted: 'pressed ' + key + ' on ' + describe(el), success: true })
+    for (let i = 0; i < times; i++) {
+      el.dispatchEvent(new KeyboardEvent('keydown', init))
+      el.dispatchEvent(new KeyboardEvent('keyup', init))
+    }
+
+    return answer({
+      acted: 'pressed ' + key + (times > 1 ? ' ×' + times : '') + ' on ' + describe(el),
+      success: true
+    })
   }
 
   return fail('Unknown action: ' + String(action.kind))

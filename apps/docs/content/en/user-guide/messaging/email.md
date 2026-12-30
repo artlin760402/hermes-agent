@@ -238,3 +238,4 @@ Hermes acts on a message only when the `Authentication-Results` header stamped b
 | `EMAIL_SMTP_SECURITY` | No | `tls` on port 465, else `starttls` | SMTP connection security: `tls`, `starttls` or `plain` |
 | `EMAIL_IMAP_TLS_VERIFY` | No | `true` | Verify the IMAP server certificate; disable only for loopback bridges |
 | `EMAIL_SMTP_TLS_VERIFY` | No | `true` | Verify the SMTP server certificate; disable only for loopback bridges |
+| `EMAIL_TLS_CA_BUNDLE` | No | — | Custom CA bundle path for IMAP+SMTP verification (self-signed servers); `EMAIL_IMAP_TLS_CA_BUNDLE` / `EMAIL_SMTP_TLS_CA_BUNDLE` override per protocol, or `tls_ca_bundle` / `imap_tls_ca_bundle` / `smtp_tls_ca_bundle` in config `extra` |
