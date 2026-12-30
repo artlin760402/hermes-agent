@@ -637,7 +637,7 @@ def _cmd_update_check(branch: str = "main", *, branch_explicit: bool = False, ch
 
     from hermes_cli.update_repository import bind_repository_run
 
-    bind_repository_run(assume_yes=assume_yes)
+    bind_repository_run(assume_yes=assume_yes, checkout_root=_m().PROJECT_ROOT)
     git_cmd = _base_git_cmd()
     # The check fetches over HTTPS too; give git the same CA bundle Python
     # uses, or --check fails where the apply path succeeds (see
@@ -1853,7 +1853,7 @@ def _cmd_update_impl(args, gateway_mode: bool):
     gw_input_fn, assume_yes = opts.gw_input_fn, opts.assume_yes
     from hermes_cli.update_repository import bind_repository_run
 
-    bind_repository_run(assume_yes=assume_yes, input_fn=gw_input_fn)
+    bind_repository_run(assume_yes=assume_yes, input_fn=gw_input_fn, checkout_root=_m().PROJECT_ROOT)
 
     print("☤ Updating Hermes Agent...")
     print()

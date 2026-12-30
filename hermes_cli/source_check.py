@@ -734,7 +734,7 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
     from hermes_cli.update_repository import (
         RepositoryUrlError, bind_repository_run, configured_repository_url, configured_repository_urls,
     )
-    bind_repository_run(passive=passive, structured=not passive)
+    bind_repository_run(passive=passive, structured=not passive, checkout_root=root)
     listed = None
     try:
         listed = configured_repository_urls()

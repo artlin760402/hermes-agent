@@ -74,18 +74,21 @@ _OFFICIAL_URLS = (
 def _run() -> dict:
     state = getattr(_run_local, "state", None)
     if state is None:
-        state = {"assume_yes": False, "passive": False, "structured": False, "input_fn": None}
+        state = {
+            "assume_yes": False, "passive": False, "structured": False, "input_fn": None, "checkout_root": None,
+        }
         _run_local.state = state
     return state
 
 
 def bind_repository_run(*, assume_yes: bool = False, passive: bool = False, input_fn=None,
-                        structured: bool = False) -> None:
+                        structured: bool = False, checkout_root=None) -> None:
     """Start a new selection for this thread. A passive notice does not clear an update's choice."""
     global _selection
 
     _run_local.state = {
         "assume_yes": assume_yes, "passive": passive, "structured": structured, "input_fn": input_fn,
+        "checkout_root": checkout_root,
     }
     if not passive:
         with _selection_lock:
@@ -633,7 +636,8 @@ def classify_probe_failure(stderr: str, *, timed_out: bool = False) -> tuple[str
     text = _probe_text(stderr)
     if any(token in text for token in (
         "ssl certificate problem", "server certificate verification failed",
-        "certificate verify failed", "unable to get local issuer certificate",
+        "server verification failed", "certificate verify failed",
+        "unable to get local issuer certificate", "certificate signer not trusted",
         "self signed certificate", "self-signed certificate",
         "certificate is not trusted", "certificate issuer is unknown",
         "gnutls_handshake", "tls handshake",
@@ -643,10 +647,12 @@ def classify_probe_failure(stderr: str, *, timed_out: bool = False) -> tuple[str
         return "proxy authentication required (407)", False
     if any(token in text for token in (
         "authentication failed", "could not read username", "invalid username or password",
-        "returned error: 401", "http 401", "access denied",
+        "returned error: 401", "http 401", "access denied", "permission denied (publickey)",
+        "permission denied (password)",
     )):
         return "authentication failed", False
-    if "host key verification failed" in text or "remote host identification has changed" in text:
+    if ("host key verification failed" in text or "remote host identification has changed" in text
+            or "no host key is known" in text or "host key is known" in text):
         return "SSH host key verification failed", False
     if "returned error: 404" in text or "http 404" in text or ("repository" in text and "not found" in text):
         return "repository not found", False
@@ -677,6 +683,22 @@ def classify_probe_failure(stderr: str, *, timed_out: bool = False) -> tuple[str
     return "unreachable status could not be classified", False
 
 
+def _configured_ssh_command() -> str:
+    """The user's core.sshCommand, or ssh. Probe flags are appended by the caller."""
+    root = _run().get("checkout_root")
+    if root is None:
+        return "ssh"
+    env = dict(os.environ)
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"):
+        env.pop(key, None)
+    result = subprocess.run(
+        ["git", "config", "--get", "core.sshCommand"], cwd=root, env=env, capture_output=True,
+        text=True, encoding="utf-8", errors="replace", check=False, timeout=10, stdin=subprocess.DEVNULL,
+    )
+    text = (result.stdout or "").strip()
+    return text or "ssh"
+
+
 def _probe_source(url: str) -> tuple[bool, str, bool]:
     """``(ok, reason, unreachable)`` from one bounded ``git ls-remote``."""
     from hermes_constants import get_hermes_home
@@ -685,11 +707,16 @@ def _probe_source(url: str) -> tuple[bool, str, bool]:
     env["LC_ALL"] = "C"
     env["LANG"] = "C"
     timeout = _PASSIVE_PROBE_TIMEOUT_SECONDS if _run()["passive"] else _PROBE_TIMEOUT_SECONDS
+    connect = max(1, timeout - 2)
+    ssh = env.get("GIT_SSH_COMMAND") or env.get("GIT_SSH") or _configured_ssh_command()
+    if "batchmode" not in ssh.lower():
+        ssh = f"{ssh} -o BatchMode=yes -o ConnectTimeout={connect}"
+    env["GIT_SSH_COMMAND"] = ssh
     try:
         result = subprocess.run(
             ["git", *GIT_PROTOCOL_ARGS, "ls-remote", "--exit-code", "--", url, "HEAD"],
             cwd=get_hermes_home(), capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=timeout, env=env, check=False,
+            timeout=timeout, env=env, stdin=subprocess.DEVNULL, check=False,
         )
     except subprocess.TimeoutExpired:
         reason, unreachable = classify_probe_failure("", timed_out=True)
@@ -704,9 +731,16 @@ def _probe_source(url: str) -> tuple[bool, str, bool]:
 
 
 def _checkout_origin() -> Optional[str]:
+    """Origin of the Hermes checkout, not the repository the shell happens to be in."""
+    root = _run().get("checkout_root")
+    if root is None:
+        return None
+    env = dict(os.environ)
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"):
+        env.pop(key, None)
     result = subprocess.run(
-        ["git", "config", "--get", "remote.origin.url"], capture_output=True, text=True,
-        encoding="utf-8", errors="replace", check=False, timeout=10,
+        ["git", "config", "--get", "remote.origin.url"], cwd=root, env=env, capture_output=True,
+        text=True, encoding="utf-8", errors="replace", check=False, timeout=10, stdin=subprocess.DEVNULL,
     )
     text = (result.stdout or "").strip()
     return text or None

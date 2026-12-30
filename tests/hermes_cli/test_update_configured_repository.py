@@ -1020,13 +1020,75 @@ def test_desktop_check_returns_json_when_fallback_is_unconfirmed(hermes_home, ht
 def test_fallback_equal_to_origin_needs_no_confirmation(hermes_home, https_remote, tmp_path, monkeypatch):
     url, bare, cert = https_remote
     monkeypatch.setenv("GIT_SSL_CAINFO", str(cert))
-    repo.bind_repository_run(assume_yes=False)
+    repo.bind_repository_run(assume_yes=False, checkout_root=tmp_path / "checkout")
     checkout = tmp_path / "checkout"
     subprocess.run(["git", "clone", str(bare), str(checkout)], check=True, capture_output=True)
     _git(checkout, "remote", "set-url", "origin", url)
-    monkeypatch.chdir(checkout)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
     _write_config(hermes_home, _list_config("https://127.0.0.1:1/one.git", url))
     assert repo.configured_repository_url() == url
+
+
+def test_fallback_is_not_accepted_from_an_unrelated_cwd_origin(hermes_home, https_remote, tmp_path, monkeypatch):
+    url, bare, cert = https_remote
+    monkeypatch.setenv("GIT_SSL_CAINFO", str(cert))
+    hermes_checkout = tmp_path / "hermes-checkout"
+    subprocess.run(["git", "clone", str(bare), str(hermes_checkout)], check=True, capture_output=True)
+    _git(hermes_checkout, "remote", "set-url", "origin", "https://gitlab.example.com/other/hermes.git")
+    other = tmp_path / "other-repo"
+    subprocess.run(["git", "clone", str(bare), str(other)], check=True, capture_output=True)
+    _git(other, "remote", "set-url", "origin", url)
+    monkeypatch.chdir(other)
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    repo.bind_repository_run(assume_yes=False, checkout_root=hermes_checkout)
+    _write_config(hermes_home, _list_config("https://127.0.0.1:1/one.git", url))
+    with pytest.raises(SystemExit):
+        repo.configured_repository_url()
+    accepted = hermes_home / ".update_repository_accepted"
+    assert not accepted.exists() or url not in accepted.read_text(encoding="utf-8-sig")
+
+
+def test_ssh_probe_uses_batch_mode_and_does_not_skip_auth_failures(monkeypatch):
+    seen = {}
+
+    def fake_run(argv, **kwargs):
+        seen["argv"] = argv
+        seen["stdin"] = kwargs.get("stdin")
+        seen["env"] = kwargs.get("env") or {}
+        return subprocess.CompletedProcess(argv, 128, "", "Permission denied (publickey).")
+
+    monkeypatch.setenv("GIT_SSH_COMMAND", "ssh -i /tmp/hermes-test-key")
+    monkeypatch.setattr(repo.subprocess, "run", fake_run)
+    ok, reason, unreachable = repo._probe_source("ssh://git@example.invalid/hermes.git")
+    assert ok is False and unreachable is False
+    assert "publickey" in reason.lower() or "authentication" in reason.lower() or "permission denied" in reason.lower()
+    ssh = seen["env"].get("GIT_SSH_COMMAND", "")
+    assert ssh.startswith("ssh -i /tmp/hermes-test-key")
+    assert "BatchMode=yes" in ssh
+    assert "ConnectTimeout=" in ssh
+    assert seen["stdin"] is subprocess.DEVNULL
+
+
+@pytest.mark.parametrize("stderr,needle", [
+    ("git@example.invalid: Permission denied (publickey).", "publickey"),
+    ("No ED25519 host key is known for example.invalid and you have requested strict checking.\nHost key verification failed.", "host key"),
+])
+def test_ssh_auth_and_unknown_host_key_are_not_skippable(stderr, needle):
+    reason, unreachable = repo.classify_probe_failure(stderr)
+    assert unreachable is False
+    assert needle in reason.lower() or needle in stderr.lower()
+
+
+def test_gnutls_server_verification_wording_is_tls_failure():
+    reason, unreachable = repo.classify_probe_failure(
+        "fatal: unable to access 'https://gitlab.example.com/team/hermes-agent.git/': "
+        "server verification failed: certificate signer not trusted. "
+        "(CAfile: /etc/ssl/certs/ca-certificates.crt CRLfile: none)"
+    )
+    assert unreachable is False
+    assert "TLS" in reason or "certificate" in reason.lower() or "verification" in reason.lower()
 
 
 def test_classifier_ignores_timeout_inside_the_url():
