@@ -641,8 +641,7 @@ def classify_probe_failure(stderr: str, *, timed_out: bool = False) -> tuple[str
         return "proxy authentication required (407)", False
     if any(token in text for token in (
         "authentication failed", "could not read username", "invalid username or password",
-        "returned error: 401", "http 401", "access denied", "permission denied (publickey)",
-        "permission denied (password)",
+        "returned error: 401", "http 401", "access denied", "permission denied (",
     )):
         return "authentication failed", False
     if ("host key verification failed" in text or "remote host identification has changed" in text
@@ -677,20 +676,70 @@ def classify_probe_failure(stderr: str, *, timed_out: bool = False) -> tuple[str
     return "unreachable status could not be classified", False
 
 
-def _configured_ssh_command() -> str:
-    """The user's core.sshCommand, or ssh. Probe flags are appended by the caller."""
+def _git_config_get(key: str) -> str:
+    """Read one git config value. Uses the Hermes checkout when the run named one."""
     root = _run().get("checkout_root")
-    if root is None:
-        return "ssh"
     env = dict(os.environ)
-    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"):
-        env.pop(key, None)
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"):
+        env.pop(name, None)
     result = subprocess.run(
-        ["git", "config", "--get", "core.sshCommand"], cwd=root, env=env, capture_output=True,
+        ["git", "config", "--get", key], cwd=root, env=env, capture_output=True,
         text=True, encoding="utf-8", errors="replace", check=False, timeout=10, stdin=subprocess.DEVNULL,
     )
-    text = (result.stdout or "").strip()
-    return text or "ssh"
+    return (result.stdout or "").strip()
+
+
+def _shell_quote(path: str) -> str:
+    """Quote a GIT_SSH program path for GIT_SSH_COMMAND. Backslashes stay literal."""
+    return "'" + path.replace("'", "'\\''") + "'"
+
+
+def _ssh_program(command: str) -> str:
+    text = command.strip()
+    if text[:1] in {"'", '"'}:
+        end = text.find(text[0], 1)
+        token = text[1:end] if end != -1 else text[1:]
+    else:
+        token = text.split()[0] if text else "ssh"
+    return token.replace("\\", "/").rsplit("/", 1)[-1].lower()
+
+
+def _ssh_variant(command: str, env: dict) -> str:
+    variant = (env.get("GIT_SSH_VARIANT") or _git_config_get("ssh.variant")).strip().lower()
+    if variant:
+        return variant
+    program = _ssh_program(command)
+    if program in {"plink", "plink.exe"}:
+        return "plink"
+    if program in {"tortoiseplink", "tortoiseplink.exe"}:
+        return "tortoiseplink"
+    if program in {"ssh", "ssh.exe", "ssh.bat"}:
+        return "ssh"
+    return "simple"
+
+
+def _probe_ssh_command(env: dict, connect: int) -> Optional[str]:
+    """GIT_SSH_COMMAND for the probe, or None to leave git's own SSH choice unchanged."""
+    if env.get("GIT_SSH_COMMAND"):
+        command = env["GIT_SSH_COMMAND"]
+    elif env.get("GIT_SSH"):
+        command = _shell_quote(env["GIT_SSH"])
+    else:
+        configured = _git_config_get("core.sshCommand")
+        command = configured or "ssh"
+    variant = _ssh_variant(command, env)
+    lowered = command.lower()
+    if variant == "ssh":
+        if "batchmode" not in lowered:
+            command = f"{command} -o BatchMode=yes -o ConnectTimeout={connect}"
+        return command
+    if variant == "plink":
+        if "-batch" not in lowered:
+            command = f"{command} -batch"
+        return command
+    if env.get("GIT_SSH") and not env.get("GIT_SSH_COMMAND"):
+        return command
+    return None
 
 
 def _probe_source(url: str) -> tuple[bool, str, bool]:
@@ -702,10 +751,9 @@ def _probe_source(url: str) -> tuple[bool, str, bool]:
     env["LANG"] = "C"
     timeout = _PASSIVE_PROBE_TIMEOUT_SECONDS if _run()["passive"] else _PROBE_TIMEOUT_SECONDS
     connect = max(1, timeout - 2)
-    ssh = env.get("GIT_SSH_COMMAND") or env.get("GIT_SSH") or _configured_ssh_command()
-    if "batchmode" not in ssh.lower():
-        ssh = f"{ssh} -o BatchMode=yes -o ConnectTimeout={connect}"
-    env["GIT_SSH_COMMAND"] = ssh
+    ssh = _probe_ssh_command(env, connect)
+    if ssh is not None:
+        env["GIT_SSH_COMMAND"] = ssh
     try:
         result = subprocess.run(
             ["git", *GIT_PROTOCOL_ARGS, "ls-remote", "--exit-code", "--", url, "HEAD"],
