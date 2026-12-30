@@ -2681,6 +2681,7 @@ def _coerce_config_set_value(key: str, value: str) -> Any:
             f"✗ Value for '{key}' looks like a list/mapping but is not valid YAML/JSON "
             f"({detail}) — nothing was written.\n"
             "  Fix the literal, or quote it (e.g. \"'[text'\") to store a plain string.")
+
 # Container roots absent from DEFAULT_CONFIG whose shape is nonetheless fixed by their readers,
 # so the guardrail holds before anything is on disk (#114471: `model.aliases notamap`).
 _KNOWN_CONTAINER_TYPES = {

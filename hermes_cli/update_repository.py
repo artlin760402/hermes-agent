@@ -61,15 +61,35 @@ def _unset(value: object) -> bool:
 
 _PROBE_TIMEOUT_SECONDS = 15
 _PASSIVE_PROBE_TIMEOUT_SECONDS = 5
-_run = {"assume_yes": False, "passive": False, "input_fn": None}
-_selection: tuple[tuple[str, ...], str] | None = None
+_run_local = __import__("threading").local()
+_selection_lock = __import__("threading").Lock()
+_selection: tuple[tuple[str, ...], object] | None = None
+_OFFICIAL_URLS = (
+    "https://github.com/NousResearch/hermes-agent.git",
+    "https://github.com/NousResearch/hermes-agent",
+    "git@github.com:NousResearch/hermes-agent.git",
+)
 
 
-def bind_repository_run(*, assume_yes: bool = False, passive: bool = False, input_fn=None) -> None:
-    """Record how this process may confirm a fallback source."""
-    _run["assume_yes"] = assume_yes
-    _run["passive"] = passive
-    _run["input_fn"] = input_fn
+def _run() -> dict:
+    state = getattr(_run_local, "state", None)
+    if state is None:
+        state = {"assume_yes": False, "passive": False, "structured": False, "input_fn": None}
+        _run_local.state = state
+    return state
+
+
+def bind_repository_run(*, assume_yes: bool = False, passive: bool = False, input_fn=None,
+                        structured: bool = False) -> None:
+    """Start a new selection for this thread. A passive notice does not clear an update's choice."""
+    global _selection
+
+    _run_local.state = {
+        "assume_yes": assume_yes, "passive": passive, "structured": structured, "input_fn": input_fn,
+    }
+    if not passive:
+        with _selection_lock:
+            _selection = None
 
 
 def validate_repository_url(value: object) -> str:
@@ -342,7 +362,10 @@ def _ask(prompt: str, input_fn) -> str:
 def confirm_source_change(origin_url: Optional[str], url: str, *, assume_yes: bool, input_fn=None) -> None:
     """Show the configured source and confirm the first time it differs from origin."""
     print(f"→ Update source: {redact_url(url)}")
-    print("  This repository is set in updates.repository_url. It is not the official Hermes repository.")
+    if _norm(url) in {_norm(item) for item in _OFFICIAL_URLS}:
+        print("  This repository is set in updates.repository_url. It is the official Hermes repository.")
+    else:
+        print("  This repository is set in updates.repository_url. It is not the official Hermes repository.")
     if (origin_url and _norm(origin_url) == _norm(url)) or _already_accepted(url):
         _remember(url)
         return
@@ -445,20 +468,46 @@ def _stored_urls(git_cmd, cwd: Path) -> list[str]:
     return list(dict.fromkeys(urls))
 
 
-def redirect_git_env(base, cwd) -> dict:
+def _deny_network(env: dict) -> dict:
+    """Key is set, but no source is selected. Local git still runs; origin cannot be reached."""
+    pairs = [("protocol.allow", "never")]
+    start = int(env.get("GIT_CONFIG_COUNT") or 0)
+    for offset, (key, value) in enumerate(pairs):
+        env[f"GIT_CONFIG_KEY_{start + offset}"] = key
+        env[f"GIT_CONFIG_VALUE_{start + offset}"] = value
+    env["GIT_CONFIG_COUNT"] = str(start + len(pairs))
+    env["GIT_ALLOW_PROTOCOL"] = ""
+    return env
+
+
+def redirect_git_env(base, cwd, *, select: bool = True) -> dict:
     """Environment that sends origin and promisor fetches to the configured repository.
 
     ``url.<mirror>.insteadOf=<stored URL>`` replaces the destination for this process.
     The stored URL, which may contain credentials, stays in the environment and is
-    not placed in argv. Unset key: ``base`` is returned unchanged.
+    not placed in argv. Unset key: ``base`` is returned unchanged. A set key with no
+    selected source denies network protocols so origin is not contacted.
     """
     env = dict(base)
     try:
-        url = configured_repository_url()
+        urls = configured_repository_urls()
     except RepositoryUrlError:
+        return _deny_network(env)
+    if urls is None:
         return env
-    if url is None or cwd is None:
+    if cwd is None:
         return env
+    try:
+        if _configured_raw_is_string():
+            url = urls[0]
+        elif select:
+            url = _select_repository(urls)
+        else:
+            url = _cached_selection(urls)
+    except RepositoryUrlError:
+        return _deny_network(env)
+    if url is None:
+        return _deny_network(env)
     stored = _stored_urls(["git"], Path(cwd))
     if not stored:
         return env
@@ -562,6 +611,18 @@ def ls_remote(git_cmd, root: Path, url: str, *refs: str) -> subprocess.Completed
     )
 
 
+def _probe_text(stderr: str) -> str:
+    """Drop the URL and remote helper lines so a path cannot look like a failure reason."""
+    kept = []
+    for line in (stderr or "").splitlines():
+        if line.lower().startswith("remote:"):
+            continue
+        line = re.sub(r"https?://[^\s']+", "", line)
+        line = re.sub(r"git@[^\s']+", "", line)
+        kept.append(line)
+    return "\n".join(kept).lower()
+
+
 def classify_probe_failure(stderr: str, *, timed_out: bool = False) -> tuple[str, bool]:
     """``(reason, unreachable)``. Only unreachable failures may move to the next source.
 
@@ -569,34 +630,50 @@ def classify_probe_failure(stderr: str, *, timed_out: bool = False) -> tuple[str
     """
     if timed_out:
         return "timed out", True
-    text = (stderr or "").lower()
-    if any(token in text for token in (
-        "could not resolve host", "name or service not known", "nodename nor servname",
-        "temporary failure in name resolution", "no address associated with hostname",
-    )):
-        return "DNS lookup failed", True
-    if "connection refused" in text or "failed to connect" in text:
-        return "connection refused", True
-    if "connection reset" in text or "recv failure" in text:
-        return "connection reset", True
-    if "timed out" in text or "timeout" in text or "operation timed out" in text:
-        return "timed out", True
-    if re.search(r"returned error: 5\d\d", text) or re.search(r"http 5\d\d", text) or "rpc failed; http 5" in text:
-        return "HTTP 5xx", True
-    if any(token in text for token in (
-        "authentication failed", "could not read username", "invalid username or password",
-        "returned error: 401", "returned error: 403", "http 401", "http 403", "access denied",
-    )):
-        return "authentication failed", False
+    text = _probe_text(stderr)
     if any(token in text for token in (
         "ssl certificate problem", "server certificate verification failed",
         "certificate verify failed", "unable to get local issuer certificate",
+        "self signed certificate", "self-signed certificate",
+        "certificate is not trusted", "certificate issuer is unknown",
+        "gnutls_handshake", "tls handshake",
     )):
         return "TLS certificate verification failed", False
+    if "response 407" in text or "http code 407" in text or "proxy authentication" in text:
+        return "proxy authentication required (407)", False
+    if any(token in text for token in (
+        "authentication failed", "could not read username", "invalid username or password",
+        "returned error: 401", "http 401", "access denied",
+    )):
+        return "authentication failed", False
     if "host key verification failed" in text or "remote host identification has changed" in text:
         return "SSH host key verification failed", False
-    if "returned error: 404" in text or "http 404" in text or "repository not found" in text or "not found" in text:
+    if "returned error: 404" in text or "http 404" in text or ("repository" in text and "not found" in text):
         return "repository not found", False
+    if any(token in text for token in (
+        "could not resolve host", "name or service not known", "nodename nor servname",
+        "temporary failure in name resolution", "no address associated with hostname",
+        "could not resolve proxy",
+    )):
+        return "DNS lookup failed" if "proxy" not in text else "proxy DNS lookup failed", True
+    if "no route to host" in text:
+        return "no route to host", True
+    if "network is unreachable" in text:
+        return "network is unreachable", True
+    if "connection refused" in text or "failed to connect" in text or "couldn't connect to server" in text:
+        return "connection refused", True
+    if "connection reset" in text or "recv failure" in text:
+        return "connection reset", True
+    if "connection timed out" in text or "operation timed out" in text or "timed out" in text:
+        return "timed out", True
+    if "connect tunnel failed" in text or "from proxy after connect" in text:
+        if "407" in text:
+            return "proxy authentication required (407)", False
+        return "proxy refused the tunnel", True
+    if re.search(r"returned error: 5\d\d", text) or re.search(r"http 5\d\d", text) or "rpc failed; http 5" in text:
+        return "HTTP 5xx", True
+    if "returned error: 403" in text or "http 403" in text:
+        return "authentication failed", False
     return "unreachable status could not be classified", False
 
 
@@ -607,7 +684,7 @@ def _probe_source(url: str) -> tuple[bool, str, bool]:
     env = mirror_git_env()
     env["LC_ALL"] = "C"
     env["LANG"] = "C"
-    timeout = _PASSIVE_PROBE_TIMEOUT_SECONDS if _run["passive"] else _PROBE_TIMEOUT_SECONDS
+    timeout = _PASSIVE_PROBE_TIMEOUT_SECONDS if _run()["passive"] else _PROBE_TIMEOUT_SECONDS
     try:
         result = subprocess.run(
             ["git", *GIT_PROTOCOL_ARGS, "ls-remote", "--exit-code", "--", url, "HEAD"],
@@ -626,26 +703,53 @@ def _probe_source(url: str) -> tuple[bool, str, bool]:
     return False, reason, unreachable
 
 
+def _checkout_origin() -> Optional[str]:
+    result = subprocess.run(
+        ["git", "config", "--get", "remote.origin.url"], capture_output=True, text=True,
+        encoding="utf-8", errors="replace", check=False, timeout=10,
+    )
+    text = (result.stdout or "").strip()
+    return text or None
+
+
+def _cached_selection(urls: list[str]) -> Optional[str]:
+    key = tuple(urls)
+    with _selection_lock:
+        if _selection is None or _selection[0] != key:
+            return None
+        if isinstance(_selection[1], str):
+            return _selection[1]
+        failure = _selection[1]
+        if isinstance(failure, BaseException):
+            raise failure
+        raise RepositoryUrlError("No configured update repository is reachable")
+
+
 def _confirm_fallback(url: str) -> None:
     """A fallback the user has not accepted needs a prompt, or ``--yes``."""
-    if _already_accepted(url):
+    origin = _checkout_origin()
+    if (origin and _norm(origin) == _norm(url)) or _already_accepted(url):
+        _remember(url)
         return
-    if _run["passive"]:
+    state = _run()
+    if state["passive"] or state["structured"]:
         raise RepositoryUrlError(
             "The reachable update source has not been confirmed. Run hermes update interactively, or pass --yes."
         )
-    confirm_source_change(None, url, assume_yes=bool(_run["assume_yes"]), input_fn=_run["input_fn"])
+    confirm_source_change(origin, url, assume_yes=bool(state["assume_yes"]), input_fn=state["input_fn"])
 
 
 def _select_repository(urls: list[str]) -> str:
-    """Pick the first reachable list entry and keep it for the rest of this process."""
+    """Pick the first reachable list entry and keep it for the rest of this run."""
     global _selection
 
     key = tuple(urls)
-    if _selection is not None and _selection[0] == key:
-        return _selection[1]
+    cached = _cached_selection(urls)
+    if cached is not None:
+        return cached
     skipped: list[str] = []
-    passive = bool(_run["passive"])
+    state = _run()
+    passive = bool(state["passive"] or state["structured"])
     for index, url in enumerate(urls, 1):
         ok, reason, unreachable = _probe_source(url)
         if ok:
@@ -655,22 +759,29 @@ def _select_repository(urls: list[str]) -> str:
                 for line in skipped:
                     print(line)
                 print(f"→ Using update source {index}: {redact_url(url)}")
-            _selection = (key, url)
+            with _selection_lock:
+                _selection = (key, url)
             return url
         line = f"⚠ Skipped update source {index} ({redact_url(url)}): {reason}"
         if not unreachable:
             if not passive:
                 print(f"✗ Update source {index} ({redact_url(url)}) failed: {reason}")
-            raise RepositoryUrlError(
+            error = RepositoryUrlError(
                 f"Update source {index} ({redact_url(url)}) failed: {reason}. Later sources were not tried."
             )
+            with _selection_lock:
+                _selection = (key, error)
+            raise error
         skipped.append(line)
     if not passive:
         print("✗ No configured update repository is reachable:")
         for line in skipped:
             print(f"  {line}")
     detail = "; ".join(skipped) if skipped else "no sources"
-    raise RepositoryUrlError(f"No configured update repository is reachable: {detail}")
+    error = RepositoryUrlError(f"No configured update repository is reachable: {detail}")
+    with _selection_lock:
+        _selection = (key, error)
+    raise error
 
 
 def resolve_mirror_release(channel: str, git_cmd, root: Path, url: str) -> tuple[str, str]:
