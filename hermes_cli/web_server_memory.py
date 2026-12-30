@@ -106,7 +106,6 @@ def _memory_provider_setup_env() -> dict[str, str]:
 def _run_setup_command(
     command: Any, *, display: str, shell: bool = False, timeout: int = 180
 ) -> subprocess.CompletedProcess:
-    # nosemgrep: bandit.B602 -- shell=True only for the provider setup manifest's install step, run on the local user's setup request; checks run argv via shlex.split
     return subprocess.run(
         command,
         shell=shell,
@@ -381,6 +380,9 @@ def _discover_memory_provider_statuses() -> list[dict[str, Any]]:
 def _require_memory_provider_ready(name: str) -> None:
     if not name:
         return
+    from plugins.memory import parked_provider_notice
+    if notice := parked_provider_notice(name):  # no setting makes it ready: name the way back on
+        raise HTTPException(status_code=400, detail=notice)
     row = next((r for r in _discover_memory_provider_statuses() if r["name"] == name), None)
     if row is None:
         raise HTTPException(status_code=400, detail=f"Unknown memory provider '{name}'.")
