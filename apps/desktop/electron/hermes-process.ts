@@ -1,4 +1,4 @@
-import { execSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 
 /**
@@ -76,6 +76,10 @@ export function commandLineIsHermesRuntime(raw: string): boolean {
 // argv token (not a substring), avoiding false positives from stale gateway.pid files
 // whose PID was recycled by the OS to an unrelated process.
 export function isHermesProcess(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false
+  }
+
   try {
     process.kill(pid, 0) // signal 0 = existence check, no signal sent
   } catch {
@@ -92,7 +96,8 @@ export function isHermesProcess(pid: number): boolean {
     // the full command line, not just the process name.  -o comm= would return
     // "python3" for any Python process, creating false positives.
     try {
-      const out = execSync(`ps -p ${pid} -o args=`, { encoding: 'utf8', timeout: 2000 })
+      // argv form, never a shell string: the pid can only ever be one argument (CWE-78).
+      const out = execFileSync('ps', ['-p', String(pid), '-o', 'args='], { encoding: 'utf8', timeout: 2000 })
 
       return commandLineIsHermesRuntime(out)
     } catch {
