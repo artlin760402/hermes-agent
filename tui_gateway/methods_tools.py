@@ -201,12 +201,15 @@ def _capture_run_kwargs(timeout: int) -> dict:
 
 
 def _captured_exec(rid, cmd, timeout: int, *, on_result, timeout_err: tuple, fail_code: int,
-                   shell: bool = False, env: dict | None = None) -> dict:
+                   command_is_shell: bool = False, env: dict | None = None) -> dict:
     """Run ``cmd`` captured (see ``_capture_run_kwargs``) and hand the CompletedProcess to
     ``on_result``; TimeoutExpired → ``timeout_err`` (code, message), other errors → ``fail_code``."""
+    spawn = {}
+    if command_is_shell:
+        from utils.shell_spawn import shell_spawn
+        cmd, spawn["executable"], spawn["startupinfo"] = shell_spawn(cmd)
     try:
-        # nosemgrep: bandit.B602 -- shell=True only from shell.exec (!cmd typed by the local user, hardline/dangerous refused); cli.exec passes an argv list
-        return on_result(subprocess.run(cmd, cwd=os.getcwd(), shell=shell, env=env, **_capture_run_kwargs(timeout)))
+        return on_result(subprocess.run(cmd, cwd=os.getcwd(), env=env, **spawn, **_capture_run_kwargs(timeout)))
     except subprocess.TimeoutExpired:
         return _err(rid, *timeout_err)
     except Exception as e:
@@ -499,7 +502,9 @@ def _dispatch_quick(rid, params, session, name, arg):
             return _err(rid, 4018, refused)  # the backend a plugin runs elsewhere starts this profile's commands
         # Sanitized env: the TUI server process holds every API key in os.environ.
         env = _tools_mod("terminal_backends.local").build_subprocess_env()
-        r = subprocess.run(qc.get("command", ""), shell=True, env=env, **_capture_run_kwargs(30))  # noqa: S604 -- nosemgrep: bandit.B602 -- quick_commands are user-authored shell snippets from local config; dispatch args are never interpolated, never model input
+        from utils.shell_spawn import shell_spawn
+        args, executable, startupinfo = shell_spawn(qc.get("command", ""))
+        r = subprocess.run(args, executable=executable, startupinfo=startupinfo, env=env, **_capture_run_kwargs(30))
         output = _tools_mod("agent.redaction.cut").hidden_head(
             _joined_output(r), 4000, _tools_mod("agent.redact").redact_sensitive_text)
         if r.returncode != 0:
@@ -1981,13 +1986,10 @@ def _(rid, params: dict) -> dict:
         stderr = redact(result.stderr or "", force=True, redact_url_credentials=True)[-2000:]
         return _ok(rid, {"stdout": stdout, "stderr": stderr, "code": result.returncode})
 
-    # shell=True preserves the user-facing !cmd grammar (pipes, redirects and interpolation).
-    # The child must not inherit credentials held by the long-lived gateway process.
     env = _tools_mod("terminal_backends.local").build_subprocess_env(strip_launch_profile=True)
-    return _captured_exec(  # noqa: S604 -- !cmd typed by the user; shell grammar is the feature (comment above)
-        rid, cmd, 30, shell=True, env=env, fail_code=5003,
+    return _captured_exec(
+        rid, cmd, 30, command_is_shell=True, env=env, fail_code=5003,
         timeout_err=(5002, "command timed out (30s)"), on_result=done)
-
 
 def register(server) -> None:
     """Rebind this module's helpers + handlers onto ``server`` and register the handlers."""

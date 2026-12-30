@@ -17,7 +17,7 @@ import os
 import signal
 import subprocess
 import sys
-from typing import TYPE_CHECKING, Any, Optional, Tuple
+from typing import TYPE_CHECKING, Optional, Tuple
 
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent
@@ -50,31 +50,15 @@ def _stop_exec_tree(proc: subprocess.Popen) -> None:
             os.killpg(proc.pid, signal.SIGKILL)  # windows-footgun: ok — POSIX-only branch; start_new_session made pid the pgid
 
 
-def _exec_shell_spawn(exec_cmd: str) -> tuple[Any, Optional[str]]:
-    """Argv or command line matching ``Popen(shell=True)`` without passing ``shell=True``.
-
-    POSIX ``Popen(shell=True)`` runs ``/bin/sh -c``. Windows builds
-    ``ComSpec /c "<command>"`` and passes that string to CreateProcess, so a
-    list would change quoting. The command is still the owner-authored
-    quick-command string from config; chat arguments are not inserted.
-    """
-    if sys.platform == "win32":
-        comspec = os.environ.get("ComSpec") or os.environ.get("COMSPEC")
-        if not comspec:
-            comspec = os.path.join(os.environ.get("SystemRoot", ""), "System32", "cmd.exe")
-        return f'{comspec} /c "{exec_cmd}"', comspec
-    unix_shell = "/system/bin/sh" if sys.platform == "android" else "/bin/sh"
-    return [unix_shell, "-c", exec_cmd], None
-
-
 def _spawn_exec_shell(exec_cmd: str, cwd: Optional[str]) -> subprocess.Popen:
     """The command's shell, forked before this returns: sanitized env (the gateway process has every
     API key in os.environ), in its own process group so cleanup reaches what the shell starts
     (POSIX; Windows ignores it and _stop_exec_tree walks the tree with taskkill /T)."""
     from terminal_backends.local import build_subprocess_env
-    args, executable = _exec_shell_spawn(exec_cmd)
+    from utils.shell_spawn import shell_spawn
+    args, executable, startupinfo = shell_spawn(exec_cmd)
     return subprocess.Popen(
-        args, executable=executable, shell=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        args, executable=executable, startupinfo=startupinfo, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         env=build_subprocess_env(), cwd=cwd,
         start_new_session=True,  # detached-spawn: ok — awaited; the timeout/cancel path kills its group
     )

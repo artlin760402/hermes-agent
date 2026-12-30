@@ -1273,12 +1273,15 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
             self._console_print(f"[bold red]{refused}[/]")
             return True
         try:
-            # shell=True is intentional (user-authored config snippets, never LLM controlled);
-            # the env is sanitized because this process holds every API key.
+            # User-authored config snippets, never LLM controlled; the env is
+            # sanitized because this process holds every API key.
             from terminal_backends.local import build_subprocess_env
             from hermes_cli._subprocess_compat import windows_hide_flags
-            result = subprocess.run(  # noqa: S602 -- nosemgrep: bandit.B602 -- quick_commands are user-authored shell snippets from local config; user args are never interpolated, never model input
-                exec_cmd, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            from utils.shell_spawn import shell_spawn
+            args, executable, startupinfo = shell_spawn(exec_cmd)
+            result = subprocess.run(
+                args, executable=executable, startupinfo=startupinfo,
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=30, env=build_subprocess_env(),
                 creationflags=windows_hide_flags(),  # no console flash on Windows (#56747),
                 check=False,
