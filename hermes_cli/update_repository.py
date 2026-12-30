@@ -1,9 +1,9 @@
 """Optional ``updates.repository_url``: use a git mirror only while that key is set.
 
-Missing, null, empty, or whitespace-only leaves the update flow unchanged.
-A valid URL is fetched directly. Origin is not rewritten, so removing the key
-returns the next update to the previous remotes. An invalid or unreachable URL
-stops the update and does not fall back to GitHub.
+Missing, null, empty, whitespace-only, or an empty list leaves the update flow
+unchanged. A single string keeps the previous one-URL behaviour. A list is tried
+in order, and one reachable source is selected once for the whole run. Origin is
+not rewritten, so removing the key returns the next update to the previous remotes.
 """
 
 from __future__ import annotations
@@ -56,7 +56,20 @@ def redact_url(url: str) -> str:
 
 
 def _unset(value: object) -> bool:
-    return value is None or (isinstance(value, str) and value.strip() == "")
+    return value is None or value == [] or (isinstance(value, str) and value.strip() == "")
+
+
+_PROBE_TIMEOUT_SECONDS = 15
+_PASSIVE_PROBE_TIMEOUT_SECONDS = 5
+_run = {"assume_yes": False, "passive": False, "input_fn": None}
+_selection: tuple[tuple[str, ...], str] | None = None
+
+
+def bind_repository_run(*, assume_yes: bool = False, passive: bool = False, input_fn=None) -> None:
+    """Record how this process may confirm a fallback source."""
+    _run["assume_yes"] = assume_yes
+    _run["passive"] = passive
+    _run["input_fn"] = input_fn
 
 
 def validate_repository_url(value: object) -> str:
@@ -146,12 +159,29 @@ def _looks_like_gitlab_web_url(value: str) -> bool:
     return "/-/" in path or bool(parts.query) or bool(parts.fragment)
 
 
-def configured_repository_url() -> Optional[str]:
-    """Validated clone URL only when the owner config actually sets one. Otherwise None.
+def _validated_entry(value: object, kind: str, *, position: Optional[int]) -> str:
+    """Validate one entry. ``position`` is set for a list, and names that entry on error."""
+    prefix = f"updates.repository_url entry {position}" if position is not None else "updates.repository_url"
+    if not isinstance(value, str) or value.strip() == "":
+        raise RepositoryUrlError(f"{prefix} must be an https or ssh git URL")
+    if any(ch.isspace() for ch in value) or _CONTROL.search(value) or value.startswith("-"):
+        raise RepositoryUrlError(
+            f"{prefix} must not contain whitespace, control characters, or start with '-'"
+        )
+    try:
+        return validate_repository_url(normalize_repository_url(value, kind))
+    except RepositoryUrlError as exc:
+        if position is None:
+            raise
+        raise RepositoryUrlError(str(exc).replace("updates.repository_url", prefix, 1)) from exc
 
-    Reads the user file and managed overlay, not DEFAULT_CONFIG, so a missing
-    key stays missing. The type is ignored when the URL is unset. Invalid
-    non-empty values raise RepositoryUrlError.
+
+def configured_repository_urls() -> Optional[list[str]]:
+    """Validated clone URLs, or None when the key is unset. Does not touch the network.
+
+    A string returns one URL and keeps the previous error text. A list validates
+    every entry before any probe, names a bad entry by position, and drops a
+    later exact duplicate after normalisation.
     """
     from hermes_cli.config_effective import load_user_config_effective
 
@@ -162,13 +192,43 @@ def configured_repository_url() -> Optional[str]:
         _forget_acceptance()
         return None
     kind = configured_repository_type(updates)
-    if not isinstance(raw, str):
+    if isinstance(raw, str):
+        return [_validated_entry(raw, kind, position=None)]
+    if not isinstance(raw, list):
         raise RepositoryUrlError("updates.repository_url must be an https or ssh git URL")
-    if any(ch.isspace() for ch in raw) or _CONTROL.search(raw) or raw.startswith("-"):
-        raise RepositoryUrlError(
-            "updates.repository_url must not contain whitespace, control characters, or start with '-'"
-        )
-    return validate_repository_url(normalize_repository_url(raw, kind))
+    urls: list[str] = []
+    seen: set[str] = set()
+    for index, entry in enumerate(raw, 1):
+        url = _validated_entry(entry, kind, position=index)
+        key = _norm(url)
+        if key in seen:
+            continue
+        seen.add(key)
+        urls.append(url)
+    return urls
+
+
+def configured_repository_url() -> Optional[str]:
+    """The source for this run. A string is returned as before. A list is selected once.
+
+    Reads the user file and managed overlay, not DEFAULT_CONFIG, so a missing
+    key stays missing. The type is ignored when the URL is unset. Invalid
+    non-empty values raise RepositoryUrlError.
+    """
+    urls = configured_repository_urls()
+    if urls is None:
+        return None
+    if len(urls) == 1 and _configured_raw_is_string():
+        return urls[0]
+    return _select_repository(urls)
+
+
+def _configured_raw_is_string() -> bool:
+    from hermes_cli.config_effective import load_user_config_effective
+
+    updates = (load_user_config_effective() or {}).get("updates")
+    raw = updates.get("repository_url") if isinstance(updates, dict) else None
+    return isinstance(raw, str)
 
 
 def config_set_refusal(key: str, value: str) -> Optional[str]:
@@ -183,7 +243,7 @@ def config_set_refusal(key: str, value: str) -> Optional[str]:
         if value.strip().lower() not in _ALLOWED_TYPES:
             return "updates.repository_type must be git or gitlab"
         return None
-    if key != CONFIG_KEY or _unset(value) or value in ("null", '""'):
+    if key != CONFIG_KEY or _unset(value) or value in ("null", '""', "[]"):
         return None
     from hermes_cli.config_effective import load_user_config_effective
 
@@ -193,6 +253,23 @@ def config_set_refusal(key: str, value: str) -> Optional[str]:
         kind = configured_repository_type(updates)
     except RepositoryUrlError as exc:
         return str(exc)
+    entries: object = value
+    if isinstance(value, str) and value.lstrip()[:1] == "[":
+        import hermes_yaml as yaml
+
+        try:
+            entries = yaml.safe_load(value)
+        except yaml.YAMLError:
+            return "updates.repository_url list is not valid YAML"
+    if isinstance(entries, list):
+        if not entries:
+            return None
+        try:
+            for index, entry in enumerate(entries, 1):
+                _validated_entry(entry, kind, position=index)
+        except RepositoryUrlError as exc:
+            return str(exc)
+        return None
     if kind != "gitlab" and isinstance(value, str) and _looks_like_gitlab_web_url(value):
         return "Set updates.repository_type to gitlab before saving a GitLab project web URL"
     try:
@@ -232,17 +309,25 @@ def _forget_acceptance() -> None:
         pass
 
 
-def _already_accepted(url: str) -> bool:
+def _accepted_urls() -> list[str]:
     try:
-        return _norm(_accepted_path().read_text(encoding="utf-8-sig")) == _norm(url)
+        lines = _accepted_path().read_text(encoding="utf-8-sig").splitlines()
     except OSError:
-        return False
+        return []
+    return [line.strip() for line in lines if line.strip()]
+
+
+def _already_accepted(url: str) -> bool:
+    wanted = _norm(url)
+    return any(_norm(item) == wanted for item in _accepted_urls())
 
 
 def _remember(url: str) -> None:
     path = _accepted_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(url + "\n", encoding="utf-8")
+    kept = [item for item in _accepted_urls() if _norm(item) != _norm(url)]
+    kept.append(url)
+    path.write_text("".join(item + "\n" for item in kept), encoding="utf-8")
 
 
 def _ask(prompt: str, input_fn) -> str:
@@ -469,6 +554,117 @@ def ls_remote(git_cmd, root: Path, url: str, *refs: str) -> subprocess.Completed
         cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=60, env=mirror_git_env(), check=False,
     )
+
+
+def classify_probe_failure(stderr: str, *, timed_out: bool = False) -> tuple[str, bool]:
+    """``(reason, unreachable)``. Only unreachable failures may move to the next source.
+
+    Matching uses the C locale. An error that is not clearly unreachable stops the update.
+    """
+    if timed_out:
+        return "timed out", True
+    text = (stderr or "").lower()
+    if any(token in text for token in (
+        "could not resolve host", "name or service not known", "nodename nor servname",
+        "temporary failure in name resolution", "no address associated with hostname",
+    )):
+        return "DNS lookup failed", True
+    if "connection refused" in text or "failed to connect" in text:
+        return "connection refused", True
+    if "connection reset" in text or "recv failure" in text:
+        return "connection reset", True
+    if "timed out" in text or "timeout" in text or "operation timed out" in text:
+        return "timed out", True
+    if re.search(r"returned error: 5\d\d", text) or re.search(r"http 5\d\d", text) or "rpc failed; http 5" in text:
+        return "HTTP 5xx", True
+    if any(token in text for token in (
+        "authentication failed", "could not read username", "invalid username or password",
+        "returned error: 401", "returned error: 403", "http 401", "http 403", "access denied",
+    )):
+        return "authentication failed", False
+    if any(token in text for token in (
+        "ssl certificate problem", "server certificate verification failed",
+        "certificate verify failed", "unable to get local issuer certificate",
+    )):
+        return "TLS certificate verification failed", False
+    if "host key verification failed" in text or "remote host identification has changed" in text:
+        return "SSH host key verification failed", False
+    if "returned error: 404" in text or "http 404" in text or "repository not found" in text or "not found" in text:
+        return "repository not found", False
+    return "unreachable status could not be classified", False
+
+
+def _probe_source(url: str) -> tuple[bool, str, bool]:
+    """``(ok, reason, unreachable)`` from one bounded ``git ls-remote``."""
+    from hermes_constants import get_hermes_home
+
+    env = mirror_git_env()
+    env["LC_ALL"] = "C"
+    env["LANG"] = "C"
+    timeout = _PASSIVE_PROBE_TIMEOUT_SECONDS if _run["passive"] else _PROBE_TIMEOUT_SECONDS
+    try:
+        result = subprocess.run(
+            ["git", *GIT_PROTOCOL_ARGS, "ls-remote", "--exit-code", "--", url, "HEAD"],
+            cwd=get_hermes_home(), capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=timeout, env=env, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        reason, unreachable = classify_probe_failure("", timed_out=True)
+        return False, reason, unreachable
+    except OSError as exc:
+        return False, redact_url(str(exc)) or "git ls-remote could not run", False
+    if result.returncode == 0:
+        return True, "", False
+    detail = (result.stderr or result.stdout or "").strip()
+    reason, unreachable = classify_probe_failure(detail)
+    return False, reason, unreachable
+
+
+def _confirm_fallback(url: str) -> None:
+    """A fallback the user has not accepted needs a prompt, or ``--yes``."""
+    if _already_accepted(url):
+        return
+    if _run["passive"]:
+        raise RepositoryUrlError(
+            "The reachable update source has not been confirmed. Run hermes update interactively, or pass --yes."
+        )
+    confirm_source_change(None, url, assume_yes=bool(_run["assume_yes"]), input_fn=_run["input_fn"])
+
+
+def _select_repository(urls: list[str]) -> str:
+    """Pick the first reachable list entry and keep it for the rest of this process."""
+    global _selection
+
+    key = tuple(urls)
+    if _selection is not None and _selection[0] == key:
+        return _selection[1]
+    skipped: list[str] = []
+    passive = bool(_run["passive"])
+    for index, url in enumerate(urls, 1):
+        ok, reason, unreachable = _probe_source(url)
+        if ok:
+            if index > 1:
+                _confirm_fallback(url)
+            if not passive:
+                for line in skipped:
+                    print(line)
+                print(f"→ Using update source {index}: {redact_url(url)}")
+            _selection = (key, url)
+            return url
+        line = f"⚠ Skipped update source {index} ({redact_url(url)}): {reason}"
+        if not unreachable:
+            if not passive:
+                print(f"✗ Update source {index} ({redact_url(url)}) failed: {reason}")
+            raise RepositoryUrlError(
+                f"Update source {index} ({redact_url(url)}) failed: {reason}. Later sources were not tried."
+            )
+        skipped.append(line)
+    if not passive:
+        print("✗ No configured update repository is reachable:")
+        for line in skipped:
+            print(f"  {line}")
+    detail = "; ".join(skipped) if skipped else "no sources"
+    raise RepositoryUrlError(f"No configured update repository is reachable: {detail}")
 
 
 def resolve_mirror_release(channel: str, git_cmd, root: Path, url: str) -> tuple[str, str]:

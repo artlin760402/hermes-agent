@@ -713,10 +713,13 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
     identity = {"root": str(root), "home": str(home), "head": co.head, "origin": co.origin, "branch": selected_branch,
                 "channel": channel, "embedded": embedded, "branchOverride": branch is not None, "channelProtocol": 4,
                 "forwardOnly": forward_only}
-    from hermes_cli.update_repository import RepositoryUrlError, configured_repository_url
+    from hermes_cli.update_repository import RepositoryUrlError, bind_repository_run, configured_repository_url
+    bind_repository_run(passive=passive)
     try:
         mirror = configured_repository_url()
     except RepositoryUrlError as exc:
+        if passive:
+            return {**result, "reason": "repository-unavailable"}
         mirror = f"invalid:{exc}"
     if mirror is not None:
         identity["repositoryUrl"] = mirror
