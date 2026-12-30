@@ -2683,9 +2683,10 @@ def _coerce_config_set_value(key: str, value: str) -> Any:
     isinstance-gated readers see real structures; the trigger is conservative.
     Bare ``model`` is the exception: its string default is the model-id shorthand, so a structured
     literal there is parsed for the section guard to gate instead of riding into model.default
-    as a bogus id (#131435)."""
+    as a bogus id (#131435). ``updates.repository_url`` is the other exception: a structured
+    literal there is the ordered source list, so it is parsed instead of stored as text."""
     if isinstance(_default_value_for_key(key), str) and _legacy_boolean_word(key, value) is None and not (
-            key == "model" and _looks_structured_value(value)):
+            key in ("model", "updates.repository_url") and _looks_structured_value(value)):
         return value
     stripped = value.strip()
     lower = stripped.lower()
