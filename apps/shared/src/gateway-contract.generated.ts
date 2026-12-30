@@ -6581,6 +6581,7 @@ export interface PreviewActRequestParams {
   amount?: number | null
   max?: number | null
   allow_shortcut?: boolean | null
+  count?: number | null
   vault?: PreviewVaultOperation | null
 }
 /** Internal vault transport, never arguments exposed to the model. */

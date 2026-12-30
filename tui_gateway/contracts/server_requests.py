@@ -372,6 +372,7 @@ class PreviewActRequestParams(ServerRequestParams):
     amount: int | None = None
     max: int | None = None
     allow_shortcut: bool | None = None
+    count: int | None = None
     vault: PreviewVaultOperation | None = None
 
 

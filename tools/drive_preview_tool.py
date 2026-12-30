@@ -26,7 +26,7 @@ def drive_preview_tool(
     action: str = "", ref: Optional[str] = None, selector: Optional[str] = None, text: Optional[str] = None,
     key: Optional[str] = None, submit: Optional[bool] = None, amount: Optional[int] = None,
     to: Optional[str] = None, limit: Optional[int] = None, full: Optional[bool] = None,
-    allow_shortcut: Optional[bool] = None,
+    allow_shortcut: Optional[bool] = None, count: Optional[int] = None,
     callback: Optional[Callable] = None) -> str:
     """Dispatch one interaction to the desktop renderer and return its outcome."""
     if callback is None:
@@ -43,13 +43,17 @@ def drive_preview_tool(
     if to is not None and to not in SCROLL_TO:
         return tool_error(f"to must be one of: {', '.join(SCROLL_TO)}.")
     try:
+        repeat = None if count is None else int(count)
         fields = (
             ("action", verb), ("ref", ref), ("selector", selector), ("text", text), ("key", key),
             ("submit", submit), ("full", full), ("to", to), ("allow_shortcut", allow_shortcut),
+            ("count", repeat),
             ("amount", None if amount is None else int(amount)), ("max", None if limit is None else int(limit)),
         )
     except (TypeError, ValueError):
-        return tool_error("amount and max must be integers.")
+        return tool_error("amount, max and count must be integers.")
+    if repeat is not None and not 1 <= repeat <= 100:
+        return tool_error("count must be an integer from 1 to 100.")
     try:
         raw = callback({name: val for name, val in fields if val is not None})
     except Exception as exc:
@@ -84,7 +88,12 @@ ACT_PREVIEW_SCHEMA = {
         "pointer — opens dropdowns before clicking in), type (submit=true "
         "also presses Enter), scroll, press, strobe (visual flourish only — "
         "one call runs a multi-second burst; never loop it), back/forward/"
-        "reload. Moves draw live and fade; annotate_preview leaves a lasting "
+        "reload. To clear a field or table cell, call type with text=\"\" — "
+        "one call select-alls and deletes; do not press Backspace once per "
+        "character. To replace a cell, call type with the new text. Grid "
+        "cells are activated automatically (click, F2, double-click, or "
+        "Delete). press count repeats a key in one call when you really need "
+        "that. Moves draw live and fade; annotate_preview leaves a lasting "
         "mark. A printable press on body/html is refused unless allow_shortcut "
         "is true. Page text only: desktop_preview action=read. Separate automated "
         "browser: browser_* tools."
@@ -105,7 +114,10 @@ ACT_PREVIEW_SCHEMA = {
                 "type": "string",
                 "description": "CSS selector fallback. Prefer ref.",
             },
-            "text": {"type": "string", "description": "type: the text."},
+            "text": {
+                "type": "string",
+                "description": "type: the text. Empty string clears the field or cell in one call.",
+            },
             "submit": {
                 "type": "boolean",
                 "description": "type: press Enter + submit the form after.",
@@ -113,6 +125,10 @@ ACT_PREVIEW_SCHEMA = {
             "key": {
                 "type": "string",
                 "description": "press: key name ('Enter', 'Escape', 'ArrowDown').",
+            },
+            "count": {
+                "type": "integer",
+                "description": "press: repeat the key this many times in one call (1-100). Prefer type with text=\"\" to clear a field.",
             },
             "allow_shortcut": {
                 "type": "boolean",
@@ -149,6 +165,6 @@ registry.register(
     handler=lambda args, **kw: drive_preview_tool(
         action=args.get("action", ""), limit=args.get("max"), callback=kw.get("callback"),
         **{k: args.get(k) for k in (
-            "ref", "selector", "text", "key", "submit", "amount", "to", "full", "allow_shortcut")},
+            "ref", "selector", "text", "key", "submit", "amount", "to", "full", "allow_shortcut", "count")},
     ),
     emoji="🖱️")
