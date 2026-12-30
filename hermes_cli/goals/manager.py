@@ -498,11 +498,9 @@ def run_gate(gate: GoalGate, *, cwd: Optional[str] = None) -> tuple[bool, int, s
             # utf-8/replace: operator-configured output is arbitrary bytes; strict codepage decoding
             # of one unmappable byte (emoji/CJK on a non-UTF-8 Windows console) kills the reader
             # thread and the tail the agent needs arrives empty.
-            proc = subprocess.run(  # noqa: S602 -- nosemgrep: bandit.B602 -- goal gates are user-authored (/goal gate add); gateway adds require local owner or explicit admin
-                gate.command, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=max(1, int(gate.timeout_seconds)), cwd=cwd or None, env=env,
-                check=False,
-            )
+            from utils.shell_spawn import shell_spawn
+            args, executable, startupinfo = shell_spawn(gate.command)
+            proc = subprocess.run(args, executable=executable, startupinfo=startupinfo, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=max(1, int(gate.timeout_seconds)), cwd=cwd or None, env=env, check=False)
         combined = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
         return proc.returncode == 0, proc.returncode, combined[-_GATE_OUTPUT_TAIL_CHARS:]
     except subprocess.TimeoutExpired as exc:

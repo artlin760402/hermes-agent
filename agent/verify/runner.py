@@ -1,7 +1,7 @@
 """Verification runner: bootstrap -> build -> test -> start in background ->
 readiness loop -> teardown (scoped port of grok-cli's verify flow).
 
-Commands come from the project's own recipe and run with ``shell=True`` on
+Commands come from the project's own recipe and run through the shell on
 purpose: a developer tool running the project's own build commands in its own
 checkout — the same trust level as the terminal tool.
 """
@@ -27,10 +27,15 @@ DEFAULT_READY_TIMEOUT = 60.0
 _TAIL_CHARS = 2000
 PHASE_ORDER = ("bootstrap", "build", "test")
 # Project-authored shell commands; see module docstring.
-_SUBPROCESS_KW: dict[str, Any] = dict(  # noqa: S604 -- the project's own recipe commands, same trust as the terminal tool (module docstring)
-    shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+_SUBPROCESS_KW: dict[str, Any] = dict(
+    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     text=True, errors="replace",
 )
+
+
+def _shell_child(command: str) -> tuple[Any, str | None, Any]:
+    from utils.shell_spawn import shell_spawn
+    return shell_spawn(command)
 
 
 @dataclass
@@ -113,8 +118,10 @@ def _run_phase_command(
 ) -> PhaseResult:
     started = time.monotonic()
     try:
+        args, executable, startupinfo = _shell_child(command)
         proc = subprocess.run(
-            command, cwd=str(root), timeout=timeout, env=_phase_env(),
+            args, executable=executable, startupinfo=startupinfo,
+            cwd=str(root), timeout=timeout, env=_phase_env(),
             **_SUBPROCESS_KW, check=False,
         )
         output, exit_code, timed_out = proc.stdout or "", proc.returncode, False
@@ -194,8 +201,10 @@ def _run_start_phase(
     started = time.monotonic()
     # Owned: the app leads its own group (clean group teardown below) and that group dies with this
     # process if it is killed mid-poll, instead of leaving the dev server running on the port.
+    args, executable, startupinfo = _shell_child(recipe.start)
     proc = spawn_owned(
-        recipe.start, purpose="verify-app", cwd=str(root), env=_phase_env(), **_SUBPROCESS_KW,
+        args, purpose="verify-app", executable=executable, startupinfo=startupinfo,
+        cwd=str(root), env=_phase_env(), **_SUBPROCESS_KW,
     )
     output = ""
     try:
