@@ -174,7 +174,7 @@ def command_failure_detail(exc: subprocess.CalledProcessError) -> str:
 def provider_popen_group_kwargs(os_name: str) -> dict[str, Any]:
     """Process-group spawn kwargs for a command-provider child, per platform.
 
-    On Windows the shell=True spawn routes through cmd.exe, a console-subsystem
+    On Windows the shell spawn routes through cmd.exe, a console-subsystem
     shim: with only CREATE_NEW_PROCESS_GROUP it allocates a *visible* console
     window flash on every provider run from a windowless host (pythonw gateway,
     TUI, Desktop). The shared detach bundle (hermes_cli._subprocess_compat.
@@ -214,11 +214,14 @@ def run_command_provider(
         if value is not None:
             scrubbed[key] = value
     # Own process group so the whole tree can be signalled on idle timeout; on Windows the
-    # shared bundle also hides the console (shell=True spawns via cmd.exe, which otherwise
+    # shared bundle also hides the console (the shell spawn goes through cmd.exe, which otherwise
     # flashes a window on windowless hosts). Lossy UTF-8 decode: locale-mismatched bytes
     # must not raise in the reader threads.
     group = provider_popen_group_kwargs(os.name)
-    proc = spawn_owned(command, purpose="tts-command", shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,  # noqa: S604 -- user-configured command provider; placeholders are shell-quoted when rendered
+    from utils.shell_spawn import shell_spawn
+    args, executable, startupinfo = shell_spawn(command)
+    proc = spawn_owned(args, purpose="tts-command", executable=executable, startupinfo=startupinfo,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                        text=True, encoding="utf-8", errors="replace", env=delegated_child_subprocess_env(scrubbed),
                        stdin=subprocess.DEVNULL, **group)
     output_queue: queue.Queue[tuple[str, Optional[str]]] = queue.Queue()

@@ -60,13 +60,15 @@ def _run(command, cwd):
     from agent.redact import redact_sensitive_text
     from hermes_cli._subprocess_compat import windows_hide_flags
     from terminal_backends.local import build_subprocess_env
-    # shell=True keeps the user-facing !cmd grammar (pipes, redirects); the child never inherits
+    # The shell keeps the user-facing !cmd grammar (pipes, redirects); the child never inherits
     # credentials the long-lived owner holds, nor a launch profile's .env residue in a routed one.
     if not os.path.isdir(cwd):  # a deleted checkout / worktree: never fall back to the owner's cwd
         raise AuthorityRefusal('cwd_unavailable')
     env = build_subprocess_env(strip_launch_profile=True)
     try:
-        result = subprocess.run(command, cwd=cwd, shell=True, env=env, capture_output=True,  # noqa: S602 -- nosemgrep: bandit.B602 -- !cmd typed by the local session's human (local source + session:control authorized), behind the hardline/dangerous-command refusal
+        from utils.shell_spawn import shell_spawn
+        args, executable, startupinfo = shell_spawn(command)
+        result = subprocess.run(args, executable=executable, startupinfo=startupinfo, cwd=cwd, env=env, capture_output=True,
                                 text=True, encoding='utf-8', errors='replace', timeout=TIMEOUT_SECONDS,
                                 stdin=subprocess.DEVNULL, creationflags=windows_hide_flags(), check=False)
     except subprocess.TimeoutExpired:
