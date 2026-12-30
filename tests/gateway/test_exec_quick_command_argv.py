@@ -1,25 +1,30 @@
 """``type: exec`` quick commands spawn an explicit shell argv and ignore chat arguments."""
 
+import subprocess
 import sys
 
 import pytest
 
-from gateway.run_inbound_hooks import GatewayInboundHooksMixin, _exec_shell_spawn
+from gateway.run_inbound_hooks import GatewayInboundHooksMixin
+from utils.shell_spawn import shell_spawn
 
 
 @pytest.mark.platforms("posix")
 def test_posix_exec_spawn_matches_popen_shell_true():
-    args, executable = _exec_shell_spawn("printf hi")
+    args, executable, startupinfo = shell_spawn("printf hi")
     assert executable is None
+    assert startupinfo is None
     assert args == ["/bin/sh", "-c", "printf hi"]
 
 
 @pytest.mark.platforms("windows")
 def test_windows_exec_spawn_keeps_cmd_command_line(monkeypatch):
     monkeypatch.setenv("ComSpec", r"C:\Windows\System32\cmd.exe")
-    args, executable = _exec_shell_spawn('echo "hi there"')
+    args, executable, startupinfo = shell_spawn('echo "hi there"')
     assert executable == r"C:\Windows\System32\cmd.exe"
     assert args == r'C:\Windows\System32\cmd.exe /c "echo "hi there""'
+    assert startupinfo is not None
+    assert startupinfo.wShowWindow == subprocess.SW_HIDE
 
 
 @pytest.mark.asyncio
