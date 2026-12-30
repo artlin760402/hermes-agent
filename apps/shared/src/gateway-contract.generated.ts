@@ -6622,6 +6622,7 @@ export interface PreviewActRequestParams {
   amount?: number | null
   max?: number | null
   allow_shortcut?: boolean | null
+  count?: number | null
   room_id?: string | null
   profile?: string | null
   vault?: PreviewVaultOperation | null

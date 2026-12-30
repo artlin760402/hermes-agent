@@ -36,9 +36,12 @@ import { activePreviewTabFor } from './preview-active-tab'
 import {
   clearCharsBack,
   clickAt,
+  deleteSelection,
   glideTo,
   pointerPlaced,
+  pressControlKey,
   pressKey,
+  pressKeyTimes,
   selectAll,
   typeText,
   wheelBy
@@ -225,9 +228,17 @@ ${preamble()}
   // hermes-focus-probe
   var aimed = holder.aimed;
   var active = document.activeElement;
-  var tag = aimed && aimed.tagName ? aimed.tagName : '';
-  var editable = !!(aimed && (aimed.isContentEditable === true || tag === 'INPUT' || tag === 'TEXTAREA'));
-  var focused = editable && active === aimed;
+  var isEdit = function (node) {
+    if (!node) { return false; }
+    var name = node.tagName || '';
+    return node.isContentEditable === true || name === 'INPUT' || name === 'TEXTAREA';
+  };
+  // A grid cell is often not itself editable: click selects it, then F2 or
+  // double-click mounts an editor inside it. Accept that editor as focus.
+  var focused = !!(aimed && active && (
+    (isEdit(aimed) && active === aimed) ||
+    (aimed.contains && aimed.contains(active) && isEdit(active))
+  ));
   return Promise.resolve(JSON.stringify({
     focused: focused,
     success: true,
@@ -369,15 +380,19 @@ function buildFieldStateScript(): string {
       var el = document.activeElement;
       if (!el) { return JSON.stringify({ success: true, field: false, len: -1 }); }
       var value = '';
-      var hasStart = false;
+      var field = false;
       try {
-        if (el.value !== undefined) { value = String(el.value || ''); }
-        else if (el.isContentEditable) { value = el.textContent || ''; }
+        if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+          value = String(el.value || '');
+          field = true;
+        } else if (el.isContentEditable) {
+          value = el.textContent || '';
+          field = true;
+        }
       } catch (e) {}
-      try { hasStart = typeof el.selectionStart === 'number'; } catch (e) {}
       return JSON.stringify({
         success: true,
-        field: hasStart && value.length >= 0,
+        field: field,
         len: value.length
       });
     } catch (err) {
@@ -415,31 +430,33 @@ async function replaceExisting(
   //     finish mounting/rebuilding its node before we try to select that node.
   await waitMs(TYPE_RENDER_SETTLE_MS)
 
-  for (let backspaced = 0; backspaced <= TYPE_CLEAR_ATTEMPTS; backspaced++) {
+  for (let attempt = 0; attempt <= TYPE_CLEAR_ATTEMPTS; attempt++) {
+    // Select-all does not empty a field: it only highlights the value. Delete
+    // then removes that selection in one trusted key, instead of End plus one
+    // Backspace per character (the old fallback, which a real browser always
+    // took because length stays the same after select-all).
     await selectAll(input)
+    await deleteSelection(input)
 
     const state = await readField(run)
 
-    // Can't confirm the field (or it isn't a selection-bearing text control):
-    // trust select-all the way the pre-verification driver did and type.
+    // Can't confirm the field (or it isn't a text control): trust the
+    // select-all + Delete the way a person would, then type.
     if (!state.ok || !state.field) {
       break
     }
 
-    // selectAll worked — nothing is left to type over.
     if (state.len === 0) {
       break
     }
 
-    // selectAll is confirmed NOT working (its selection was lost to a re-render
-    // that reset/replaced the node, or never landed). Give up only after every
-    // deterministic clear has also failed.
-    if (backspaced === TYPE_CLEAR_ATTEMPTS) {
+    // Still holding text: the selection was lost to a re-render, or Delete
+    // did not land. Give up only after every deterministic clear has failed.
+    if (attempt === TYPE_CLEAR_ATTEMPTS) {
       return { error: TYPE_FAILED_CLEAR, typed: 0 }
     }
 
-    // (b) Clear without relying on a selection: End parks the caret at the
-    //     tail, then one Backspace per remaining character.
+    // Last resort: End + one Backspace per remaining character.
     await clearCharsBack(input, state.len)
   }
 
@@ -571,6 +588,10 @@ function stoppedType(signal: AbortSignal, typed: number, total: number): Preview
 /** Past tense of the verb the agent asked for, against what it actually hit. */
 function describeDone(action: PreviewActAction, target: string): string {
   if (action.kind === 'type') {
+    if (!(action.text ?? '')) {
+      return 'cleared ' + target
+    }
+
     return 'typed into ' + target + (action.submit ? ' and submitted' : '')
   }
 
@@ -643,8 +664,9 @@ async function driveAction(
     await clickAt(input)
   } else if (action.kind === 'type') {
     const text = action.text ?? ''
+    const cell = found.cell === true
 
-    if (found.typable === false) {
+    if (found.typable === false && !cell) {
       return {
         error: `${String(found.acted || 'That').replace(/^looking at /, '')} is not a text field, so typing into it would only select the text under the pointer. Click it if it opens one, then type into that.`,
         success: false
@@ -664,8 +686,38 @@ async function driveAction(
 
     // The click is what is supposed to move DOM focus. webContents focus is
     // not that — refuse unless the located editable is now activeElement,
-    // before select-all or any character.
-    const elsewhere = await focusedElsewhere(run)
+    // before select-all or any character. A grid cell is the exception: click
+    // only selects it, and F2 / double-click / typing opens the editor.
+    let elsewhere = await focusedElsewhere(run)
+    let skipFieldEdit = false
+
+    if (elsewhere && cell) {
+      await pressKey(input, 'F2')
+      elsewhere = await focusedElsewhere(run)
+
+      if (elsewhere) {
+        await clickAt(input, 2)
+        elsewhere = await focusedElsewhere(run)
+      }
+
+      // Many grids clear the selected cell on Delete without entering edit.
+      if (elsewhere && !text) {
+        await pressControlKey(input, 'Delete')
+        skipFieldEdit = true
+        elsewhere = null
+      } else if (elsewhere && text) {
+        // Excel-like grids replace the cell when the first character arrives.
+        // Do not select-all here: the cell is not an editor, and that chord
+        // would highlight the page.
+        const typed = await typeText(input, text, signal)
+        skipFieldEdit = true
+        elsewhere = null
+
+        if (signal?.aborted) {
+          return stoppedType(signal, typed, text.length)
+        }
+      }
+    }
 
     if (elsewhere) {
       return {
@@ -685,7 +737,7 @@ async function driveAction(
     // typing over — never append to stale content. If real keystrokes cannot
     // clear a masked field at all (money/date/number masks keep refilling it),
     // fall back to setting the value directly through the DOM.
-    const outcome = await setFocusedField(run, input, text, signal)
+    const outcome = skipFieldEdit ? { typed: text.length } : await setFocusedField(run, input, text, signal)
 
     if (outcome.error) {
       return { error: outcome.error, success: false }
@@ -709,7 +761,7 @@ async function driveAction(
     }
 
     takeFocus()
-    await pressKey(input, key)
+    await pressKeyTimes(input, key, action.count ?? 1)
   }
   // hover is the glide and nothing else — the pointer is already sitting on the
   // target, which is the whole request.

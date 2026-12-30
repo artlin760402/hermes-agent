@@ -45,6 +45,22 @@ def test_typing_an_empty_string_is_allowed():
     assert seen["text"] == ""
 
 
+def test_press_forwards_a_repeat_count():
+    seen = {}
+    ap.drive_preview_tool(
+        action="press", ref="@e1", key="Backspace", count=4, callback=lambda p: seen.update(p) or "{}"
+    )
+
+    assert seen["count"] == 4
+
+
+def test_press_rejects_an_out_of_range_count():
+    result = json.loads(
+        ap.drive_preview_tool(action="press", ref="@e1", key="Backspace", count=0, callback=lambda _p: "{}")
+    )
+    assert "count must be" in result["error"]
+
+
 def test_scroll_needs_no_target_and_validates_its_destination():
     seen = {}
 

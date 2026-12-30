@@ -88,6 +88,8 @@ export interface PreviewActAction {
   /** press: send a printable key even when the located target is body/html.
    *  Off by default — that key would otherwise be a page shortcut. */
   allowShortcut?: boolean
+  /** press: repeat the key this many times in one call (1–100). */
+  count?: number
   text?: string
   to?: 'bottom' | 'top'
 }
@@ -112,6 +114,8 @@ export interface PreviewActResult {
   title?: string
   /** locate: whether the target actually takes typed text. */
   typable?: boolean
+  /** locate: a grid/table cell that may need click/F2/Delete before it edits. */
+  cell?: boolean
   /** Live document URL after the action — a change means it navigated. */
   url?: string
 }

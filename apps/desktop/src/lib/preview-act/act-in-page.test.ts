@@ -1085,6 +1085,29 @@ describe('dropdown', () => {
   })
 })
 
+describe('grid cells', () => {
+  it('inventories a gridcell and marks it as a cell on locate', () => {
+    const holder = page('<table><tr><td role="gridcell" aria-label="Qty">12</td></tr></table>')
+    const listed = inventory(holder)
+
+    expect(listed.elements?.some(entry => entry.role === 'gridcell' && entry.label === 'Qty')).toBe(true)
+
+    const located = actInPage(document, holder, { kind: 'locate', ref: listed.elements![0].ref })
+
+    expect(located.cell).toBe(true)
+    expect(located.typable).toBe(false)
+  })
+
+  it('clears a gridcell in the scripted fallback', () => {
+    const holder = page('<table><tr><td id="qty" role="gridcell" aria-label="Qty">12</td></tr></table>')
+    inventory(holder)
+    const result = actInPage(document, holder, { kind: 'type', selector: '#qty', text: '' })
+
+    expect(result.success).toBe(true)
+    expect(document.getElementById('qty')!.textContent).toBe('')
+  })
+})
+
 describe('press', () => {
   it('sends the key to the target', () => {
     const holder = page('<input id="q" placeholder="Search" />')
@@ -1101,6 +1124,16 @@ describe('press', () => {
     const holder = page('<input id="q" placeholder="Search" />')
 
     expect(actInPage(document, holder, { kind: 'press', ref: firstRef(holder) }).error).toContain('key')
+  })
+
+  it('repeats the key when count is given', () => {
+    const holder = page('<input id="q" placeholder="Search" />')
+    const ref = firstRef(holder)
+    const keys: string[] = []
+    document.getElementById('q')!.addEventListener('keydown', e => keys.push((e as KeyboardEvent).key))
+
+    expect(actInPage(document, holder, { count: 3, key: 'Backspace', kind: 'press', ref }).success).toBe(true)
+    expect(keys).toEqual(['Backspace', 'Backspace', 'Backspace'])
   })
 })
 
@@ -1201,6 +1234,14 @@ describe('scroll', () => {
       expect(inputEv).toBeDefined()
       expect(inputEv?.data).toBe('test')
       expect(inputEv?.inputType).toBe('insertText')
+      expect(result.success).toBe(true)
+    })
+
+    it('clears a contenteditable when type is given empty text', () => {
+      const holder = page('<div id="ced" contenteditable="true" aria-label="Body">keep me</div>')
+      const result = actInPage(document, holder, { kind: 'type', ref: firstRef(holder), text: '' })
+
+      expect(document.getElementById('ced')!.textContent).toBe('')
       expect(result.success).toBe(true)
     })
 
