@@ -4,6 +4,7 @@
 import logging
 import json
 import os
+import re
 import shlex
 import subprocess
 from fastapi import HTTPException
@@ -103,13 +104,36 @@ def _memory_provider_setup_env() -> dict[str, str]:
     return env
 
 
+# Shell syntax a plain argv split cannot run. Manifest install strings that
+# use these still go through bash -c, matching the previous shell=True path
+# (which also forced executable=/bin/bash). This keeps the same trust model:
+# the command comes from the provider manifest, not from the request body.
+_SETUP_SHELL_SYNTAX = re.compile(r"(?:\|\||&&|[|;&<>`]|\$\(|\n)")
+
+
+def setup_command_argv(command: Any) -> list[str]:
+    """Turn a manifest command into argv. Never uses ``shell=True``.
+
+    A plain command is split with ``shlex``. A command that needs shell syntax
+    is run as ``["/bin/bash", "-c", command]``, the same interpreter the old
+    ``shell=True, executable="/bin/bash"`` path used, including on Windows.
+    """
+    if not isinstance(command, str):
+        return [str(part) for part in command]
+    text = command.strip()
+    if not text:
+        return []
+    if _SETUP_SHELL_SYNTAX.search(text):
+        return ["/bin/bash", "-c", text]
+    return shlex.split(text)
+
+
 def _run_setup_command(
-    command: Any, *, display: str, shell: bool = False, timeout: int = 180
+    command: Any, *, display: str, timeout: int = 180
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
-        command,
-        shell=shell,
-        executable="/bin/bash" if shell else None,
+        setup_command_argv(command),
+        shell=False,
         env=_memory_provider_setup_env(),
         capture_output=True,
         text=True,
@@ -135,7 +159,7 @@ def _memory_provider_external_dependencies_installed(setup: dict[str, Any]) -> b
                 external_ok = False
             continue
         try:
-            completed = _run_setup_command(shlex.split(check_cmd), display=check_cmd, timeout=20)
+            completed = _run_setup_command(check_cmd, display=check_cmd, timeout=20)
         except Exception:
             external_ok = False
             continue

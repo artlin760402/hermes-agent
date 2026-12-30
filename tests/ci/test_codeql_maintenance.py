@@ -329,7 +329,7 @@ def test_drift_flags_a_query_that_stopped_running_even_with_no_alerts() -> None:
 
 
 def test_drift_leaves_canary_results_out_of_a_local_scan() -> None:
-    canary = ".github/codeql/canaries/python/routes.py"
+    canary = ".github/codeql/canaries/python/storage.py"
     document = {"runs": [{"tool": {"driver": {"rules": [{"id": "q"}]}}, "results": [
         _result("q", "app/a.py", 1),
         _result("q", canary, 5),
