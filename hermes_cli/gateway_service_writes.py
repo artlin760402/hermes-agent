@@ -163,7 +163,7 @@ def open_launcher_dirs(real: Path, out: Path, owner: tuple[int, str]) -> None:
             if ((info.st_dev, info.st_ino) != (made.st_dev, made.st_ino) or info.st_uid != os.geteuid()  # windows-footgun: ok
                     or stat.S_IMODE(info.st_mode) & 0o077):
                 raise RuntimeError(f"Not publishing the gateway launcher: {path} changed while it was created.")
-            os.fchmod(fd, 0o755)
+            os.fchmod(fd, 0o755)  # mode set deliberately for this file type; see surrounding code  # nosec B103
         finally:
             os.close(fd)
 

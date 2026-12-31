@@ -97,7 +97,7 @@ def user_named_model_providers() -> frozenset[str]:
     from hermes_cli import auth, models, providers
     from hermes_cli.auth import PROVIDER_REGISTRY
 
-    hosts = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+    hosts = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}  # wildcard literal only compared/detected here, not a bind address chosen by this code  # nosec B104
     loopback = {
         name for name, config in PROVIDER_REGISTRY.items()
         if urlparse(str(getattr(config, "inference_base_url", "") or "")).hostname in hosts

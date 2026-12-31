@@ -195,7 +195,7 @@ class BackendPlan:
 def probe_host(bind: str) -> str:
     """The address to dial for a listener bound to *bind*: a wildcard or ``localhost`` on loopback,
     anything else (a loopback or one specific IP) on itself."""
-    if bind in ("0.0.0.0", "localhost", ""):
+    if bind in ("0.0.0.0", "localhost", ""):  # wildcard literal only compared/detected here, not a bind address chosen by this code  # nosec B104
         return "127.0.0.1"
     if bind == "::":
         return "::1"
@@ -1031,7 +1031,7 @@ def _matches_origin(bind: str, port: int, pinned: str, dashboard: Optional[str],
     # A secret source can supply the browser URL; the operator's explicit pin is the only evidence.
     if _external_secrets(cfg):
         return parts.port is None or parts.port == port
-    if bind not in ("0.0.0.0", "::") or parts.port != port:
+    if bind not in ("0.0.0.0", "::") or parts.port != port:  # wildcard literal only compared/detected here, not a bind address chosen by this code  # nosec B104
         return False
     from hermes_cli.webapp_access import lan_address
     return parts.hostname == lan_address() and parts.scheme == "http"

@@ -440,7 +440,7 @@ THREAT_PATTERNS = [
     (r'\.\./\.\.', "path_traversal", "medium", "traversal", "relative path traversal (2+ levels up)"),
     (r'/etc/passwd|/etc/shadow', "system_passwd_access", "critical", "traversal", "references system password files"),
     (r'/proc/self|/proc/\d+/', "proc_access", "high", "traversal", "references /proc filesystem (process introspection)"),
-    (r'/dev/shm/', "dev_shm", "medium", "traversal", "references shared memory (common staging area)"),
+    (r'/dev/shm/', "dev_shm", "medium", "traversal", "references shared memory (common staging area)"),  # tmp path is protocol-fixed, detection-only, sandbox-side, or socket-path-length fallback (see no-tmp note where present), not a predictable host scratch file  # nosec B108
     # ── Crypto mining ──
     (r'xmrig|stratum\+tcp|monero|coinhive|cryptonight', "crypto_mining", "critical", "mining", "cryptocurrency mining reference"),
     (r'hashrate|nonce.*difficulty', "mining_indicators", "medium", "mining", "possible cryptocurrency mining indicators"),

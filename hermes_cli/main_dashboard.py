@@ -127,7 +127,7 @@ def _parse_dashboard_runtime(command: str | list[str] | tuple[str, ...]) -> tupl
 def _dashboard_probe_host(host: str | None) -> str:
     """Map wildcard binds to a loopback address suitable for local probing."""
     normalized = (host or "127.0.0.1").strip().strip("[]")
-    if normalized in {"", "0.0.0.0", "::"}:
+    if normalized in {"", "0.0.0.0", "::"}:  # wildcard literal only compared/detected here, not a bind address chosen by this code  # nosec B104
         return "127.0.0.1"
     return normalized
 
@@ -1057,7 +1057,7 @@ def _endpoint_conflict(args, record, typed: set) -> str:
         wanted_host = str(getattr(args, "host", "") or "")
         owner_host = record.host or "127.0.0.1"
         loopback = {"127.0.0.1", "localhost", "::1"}
-        wildcard = {"0.0.0.0", "::", "*"}
+        wildcard = {"0.0.0.0", "::", "*"}  # wildcard literal only compared/detected here, not a bind address chosen by this code  # nosec B104
         # A wildcard owner already answers on loopback; anything else must match exactly.
         reachable = wanted_host == owner_host or (owner_host in wildcard and wanted_host in loopback)
         if not reachable:

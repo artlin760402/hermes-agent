@@ -96,7 +96,7 @@ def normalize_extra_headers(value):
 
 
 def _loopback_hostname(host: str) -> bool:
-    return (host or "").lower().rstrip(".") in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+    return (host or "").lower().rstrip(".") in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}  # wildcard literal only compared/detected here, not a bind address chosen by this code  # nosec B104
 
 
 def _resolves_to_custom(name: str) -> bool:

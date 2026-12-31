@@ -1000,7 +1000,7 @@ def get_real_home(env: dict[str, str] | None = None) -> str:
         return tempfile.gettempdir()
     except (RuntimeError, OSError):
         # no HOME/USERPROFILE at all (env-less child on Windows): tempfile cannot expand ``~``
-        return "/tmp"  # no-tmp: ok — last-resort fallback for an env with no home; not a write target we choose
+        return "/tmp"  # no-tmp: ok — last-resort fallback for an env with no home; not a write target we choose  # tmp path is protocol-fixed, detection-only, sandbox-side, or socket-path-length fallback (see no-tmp note where present), not a predictable host scratch file  # nosec B108
 
 
 _HOME_MODE_ALIASES = {"isolated": "profile", "profile_home": "profile", "profile-home": "profile",
@@ -1092,11 +1092,11 @@ def socket_safe_tmpdir() -> str:
     default root for sockets only (everything else stays in the scratch dir)."""
     import tempfile
     if sys.platform == "darwin":
-        return "/tmp"  # no-tmp: ok — AF_UNIX 104-byte socket path limit on darwin
+        return "/tmp"  # no-tmp: ok — AF_UNIX 104-byte socket path limit on darwin  # tmp path is protocol-fixed, detection-only, sandbox-side, or socket-path-length fallback (see no-tmp note where present), not a predictable host scratch file  # nosec B108
     candidate = tempfile.gettempdir()
-    if len(candidate) <= SOCKET_TMPDIR_MAX_LEN or not os.path.isdir("/tmp"):  # no-tmp: ok — probe, not a write target
+    if len(candidate) <= SOCKET_TMPDIR_MAX_LEN or not os.path.isdir("/tmp"):  # no-tmp: ok — probe, not a write target  # tmp path is protocol-fixed, detection-only, sandbox-side, or socket-path-length fallback (see no-tmp note where present), not a predictable host scratch file  # nosec B108
         return candidate
-    return "/tmp"  # no-tmp: ok — AF_UNIX 108-byte socket path limit on Linux
+    return "/tmp"  # no-tmp: ok — AF_UNIX 108-byte socket path limit on Linux  # tmp path is protocol-fixed, detection-only, sandbox-side, or socket-path-length fallback (see no-tmp note where present), not a predictable host scratch file  # nosec B108
 
 
 # ---- Launch-only env vars ----

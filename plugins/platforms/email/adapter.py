@@ -126,7 +126,7 @@ def _tls_context(verify: bool, host: str, ca_bundle: str = "") -> ssl.SSLContext
     if host not in ("127.0.0.1", "::1", "localhost"):
         logger.warning("TLS verification disabled for non-loopback host %s", host)
     # nosemgrep: bandit.B323 -- explicit default-on verify opt-out per account (self-signed local bridges); non-loopback use warned above
-    return ssl._create_unverified_context()  # noqa: S323 -- see nosemgrep justification above
+    return ssl._create_unverified_context()  # noqa: S323 -- see nosemgrep justification above  # explicit per-account verify opt-out, verification default-on (see nosemgrep justification above)  # nosec B323
 
 
 def _close_imap(imap: imaplib.IMAP4) -> None:

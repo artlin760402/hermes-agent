@@ -82,7 +82,7 @@ def _client_env(env: BaseEnvironment) -> Optional[dict[str, str]]:
 def sandbox_temp_dir(env: BaseEnvironment) -> str:
     """``env.get_temp_dir()``, or ``/tmp`` for a plugin environment that doesn't subclass ``BaseEnvironment``."""
     get_temp_dir = getattr(env, "get_temp_dir", None)
-    return str(get_temp_dir()) if callable(get_temp_dir) else "/tmp"  # no-tmp: ok — sandbox-side temp dir
+    return str(get_temp_dir()) if callable(get_temp_dir) else "/tmp"  # no-tmp: ok — sandbox-side temp dir  # tmp path is protocol-fixed, detection-only, sandbox-side, or socket-path-length fallback (see no-tmp note where present), not a predictable host scratch file  # nosec B108
 
 
 def remote_argv(prefix: Sequence[str], argv: Sequence[str], *, env: Optional[dict] = None,

@@ -116,7 +116,7 @@ def stores_near(stores: tuple[set[str], list[str], list[str]], base: str) -> tup
 
 _PSEUDO_FILESYSTEM_WRITE_ROOTS = ("/dev", "/proc", "/sys")
 # Ordinary tmpfs scratch under /dev that programs legitimately write files into.
-_DEV_SCRATCH_ROOT = "/dev/shm"
+_DEV_SCRATCH_ROOT = "/dev/shm"  # tmp path is protocol-fixed, detection-only, sandbox-side, or socket-path-length fallback (see no-tmp note where present), not a predictable host scratch file  # nosec B108
 
 
 def is_pseudo_filesystem_write_path(path: str) -> bool:

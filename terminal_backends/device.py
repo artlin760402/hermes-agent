@@ -43,7 +43,7 @@ class DeviceEnvironment(BaseEnvironment):
 
     def __init__(self, route: DeviceRoute, cwd: str, timeout: int):
         self._route = route
-        self._temp_dir = str(route.descriptor.get("temp_dir") or "/tmp")  # no-tmp: ok — the user's device's temp dir
+        self._temp_dir = str(route.descriptor.get("temp_dir") or "/tmp")  # no-tmp: ok — the user's device's temp dir  # tmp path is protocol-fixed, detection-only, sandbox-side, or socket-path-length fallback (see no-tmp note where present), not a predictable host scratch file  # nosec B108
         super().__init__(cwd=cwd or str(route.descriptor.get("cwd") or "~"), timeout=timeout)
         self.init_session()
 

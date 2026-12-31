@@ -382,7 +382,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             if agg:
                 lines.append(t("gateway.session.info_acting_model", provider=agg.get("provider"), model=agg.get("model")))
         base_url = resolved.base_url
-        if base_url and base_url_hostname(base_url) in ("localhost", "127.0.0.1", "0.0.0.0"):
+        if base_url and base_url_hostname(base_url) in ("localhost", "127.0.0.1", "0.0.0.0"):  # wildcard literal only compared/detected here, not a bind address chosen by this code  # nosec B104
             lines.append(t("gateway.session.info_endpoint", url=base_url))
         return "\n".join(lines)
 

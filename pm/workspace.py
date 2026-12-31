@@ -339,7 +339,7 @@ def _target_environment(python: Path) -> dict[str, str]:
         # The same binary answers identically in this process: a venv interpreter is a link to its
         # base, and none of these markers depend on sys.prefix. Spares a ~0.1 s child per launch.
         answer: list[str] = []
-        exec(_MARKER_ENVIRONMENT_PROBE, {"print": answer.append})  # health: allow S102 -- our own constant
+        exec(_MARKER_ENVIRONMENT_PROBE, {"print": answer.append})  # health: allow S102 -- our own constant  # executes only our own constant / operator-supplied -c code, by design  # nosec B102
         _TARGET_ENVIRONMENTS[key] = json.loads(answer[0])
     if key not in _TARGET_ENVIRONMENTS:
         probe = subprocess.run([native(python), "-I", "-c", _MARKER_ENVIRONMENT_PROBE],

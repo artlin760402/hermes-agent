@@ -153,7 +153,7 @@ def _model_flow_custom(config):
     # Most local servers (Ollama, vLLM, llama.cpp) need /v1 for OpenAI-compatible
     # chat completions — offer to append it when the URL looks local without it.
     _url_lower = effective_url.rstrip("/").lower()
-    _looks_local = any(h in _url_lower for h in ("localhost", "127.0.0.1", "0.0.0.0", ":11434", ":8080", ":5000"))
+    _looks_local = any(h in _url_lower for h in ("localhost", "127.0.0.1", "0.0.0.0", ":11434", ":8080", ":5000"))  # wildcard literal only compared/detected here, not a bind address chosen by this code  # nosec B104
     if _looks_local and not _url_lower.endswith("/v1"):
         _say("", "  Hint: Did you mean to add /v1 at the end?",
              "  Most local model servers (Ollama, vLLM, llama.cpp) require it.", f"  e.g. {effective_url.rstrip('/')}/v1")

@@ -430,7 +430,7 @@ _CONTEXT_LENGTH_KEYS = ("context_length", "context_window", "context_size", "max
 # Hosts whose plain /models omits every window but publishes it on request (NanoGPT: ?detailed=true).
 _MODELS_QUERY_BY_HOST = {"nano-gpt.com": {"detailed": "true"}}
 _MAX_COMPLETION_KEYS = ("max_completion_tokens", "max_output_tokens", "max_tokens")
-_LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1", "0.0.0.0")
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1", "0.0.0.0")  # wildcard literal only compared/detected here, not a bind address chosen by this code  # nosec B104
 # Docker / Podman / Lima DNS names that resolve to the host machine
 _CONTAINER_LOCAL_SUFFIXES = (".docker.internal", ".containers.internal", ".lima.internal")
 

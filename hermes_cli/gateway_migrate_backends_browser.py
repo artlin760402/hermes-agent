@@ -89,7 +89,7 @@ def plan_sign_in(plan, host) -> None:
     if not active and record.get("own_client") is not True and not dashboard_client:
         return
     bind = plan.new_host
-    if not plan.public_url and bind in ("0.0.0.0", "::"):
+    if not plan.public_url and bind in ("0.0.0.0", "::"):  # wildcard literal only compared/detected here, not a bind address chosen by this code  # nosec B104
         bind = webapp_access.lan_address() or plan.old_probe_host
     origin = plan.public_url or f"http://{format_address(bind, plan.new_port)}"
     plan.nous_callback = f"{origin}/auth/callback"

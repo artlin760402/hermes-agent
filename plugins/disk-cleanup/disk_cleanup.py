@@ -50,7 +50,7 @@ def is_safe_path(path: Path) -> bool:
     try:
         # Deliberate /tmp alias detection (#98854): we resolve the POSIX root
         # itself so the same directory matches under /private/tmp.
-        relative_tmp = resolved.relative_to(Path("/tmp").resolve())  # no-tmp: ok — alias detection, not a scratch path
+        relative_tmp = resolved.relative_to(Path("/tmp").resolve())  # no-tmp: ok — alias detection, not a scratch path  # nosec B108
     except (ValueError, OSError):
         return False
     return bool(relative_tmp.parts and relative_tmp.parts[0].startswith("hermes-"))
