@@ -127,7 +127,7 @@ def is_actual_local_base_url(base_url: str) -> bool:
         host = (urlparse(base_url or "").hostname or "").lower().rstrip(".")
     except Exception:
         return False
-    return host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+    return host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}  # wildcard literal only compared/detected here, not a bind address chosen by this code  # nosec B104
 
 
 def normalize_actual_base_url(base_url: str) -> str:

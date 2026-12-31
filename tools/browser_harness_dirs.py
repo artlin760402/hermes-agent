@@ -180,7 +180,7 @@ def _claim_short_dir(key: str, budget: Optional[int]) -> Optional[str]:
     # root of at most 17-21, which a Hermes scratch TMPDIR exceeds, so the sticky system root follows.
     # A container or macOS has no XDG_RUNTIME_DIR, which is why the shared roots stay as fallbacks.
     xdg = [xdg_dir] if (xdg_dir := private_user_runtime_dir()) else []
-    roots = dict.fromkeys(os.path.realpath(r) for r in (*xdg, socket_safe_tmpdir(), "/tmp"))  # no-tmp: ok — AF_UNIX sun_path budget; dir claimed 0700 and ownership-checked
+    roots = dict.fromkeys(os.path.realpath(r) for r in (*xdg, socket_safe_tmpdir(), "/tmp"))  # no-tmp: ok — AF_UNIX sun_path budget; dir claimed 0700 and ownership-checked  # tmp path is protocol-fixed, detection-only, sandbox-side, or socket-path-length fallback (see no-tmp note where present), not a predictable host scratch file  # nosec B108
     for root in roots:
         short = os.path.join(root, f"hbh-{digest}")
         if fits_socket_budget(short, budget) and claim_private_dir(short):

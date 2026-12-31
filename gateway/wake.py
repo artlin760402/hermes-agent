@@ -275,7 +275,7 @@ async def _self_post_chat_completion(adapter: Any, *, text: str, session_id: str
         return
     import aiohttp
     host = str(getattr(adapter, "_host", "") or "127.0.0.1")
-    if host in ("0.0.0.0", "::", "*"):
+    if host in ("0.0.0.0", "::", "*"):  # wildcard literal only compared/detected here, not a bind address chosen by this code  # nosec B104
         host = "127.0.0.1"  # wildcard bind — connect over loopback
     port = int(getattr(adapter, "_port", 0) or 8642)
     api_key = str(getattr(adapter, "_api_key", "") or "")

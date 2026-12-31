@@ -212,7 +212,7 @@ def _is_loopback(host: str) -> bool:
 
 
 def _is_wildcard(host: str) -> bool:
-    return host in {"0.0.0.0", "::"}
+    return host in {"0.0.0.0", "::"}  # wildcard literal only compared/detected here, not a bind address chosen by this code  # nosec B104
 
 
 _THIS_NETWORK = ipaddress.ip_network("0.0.0.0/8")

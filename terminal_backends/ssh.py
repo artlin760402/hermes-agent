@@ -79,7 +79,7 @@ def _sync_error(reason: str, subject: str, what: str = "the SSH connection") -> 
 # A control dir must leave room for ``/<16 hex>.sock`` plus the 17-byte suffix OpenSSH appends to
 # its temporary ControlMaster listener, inside macOS's 103 usable ``sun_path`` bytes (Linux: 107).
 _CONTROL_DIR_MAX_BYTES = 103 - len("/0123456789abcdef.sock") - 17
-_SHORT_TMP_ROOT = "/tmp"  # no-tmp: ok — AF_UNIX sun_path budget; every dir under it is ownership-checked
+_SHORT_TMP_ROOT = "/tmp"  # no-tmp: ok — AF_UNIX sun_path budget; every dir under it is ownership-checked  # tmp path is protocol-fixed, detection-only, sandbox-side, or socket-path-length fallback (see no-tmp note where present), not a predictable host scratch file  # nosec B108
 
 
 def _is_private_runtime_dir(path: str) -> bool:

@@ -519,7 +519,7 @@ class _ManagedRotatingFileHandler(RotatingFileHandler):
     def _chmod_if_managed(self):
         if self._managed:
             try:
-                os.chmod(self.baseFilename, 0o660)
+                os.chmod(self.baseFilename, 0o660)  # mode set deliberately for this file type; see surrounding code  # nosec B103
             except OSError:
                 pass
 

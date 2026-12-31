@@ -608,7 +608,7 @@ def _resolve_chat_argv(
 
 # Wildcard bind hosts an in-container client must NOT dial: behind a forward
 # proxy (HTTPS_PROXY without 0.0.0.0 in NO_PROXY) the handshake gets MITM'd.
-_WILDCARD_HOSTS = frozenset({"0.0.0.0", "::"})
+_WILDCARD_HOSTS = frozenset({"0.0.0.0", "::"})  # wildcard literal only compared/detected here, not a bind address chosen by this code  # nosec B104
 
 
 def _resolve_client_ws_host() -> Optional[str]:

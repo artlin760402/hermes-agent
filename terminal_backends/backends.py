@@ -204,7 +204,7 @@ def _build_sandbox_env(env_type, *, image, cwd, timeout, cc, task_id, **_):
     cls, with_image, extra = _SANDBOX_ROWS[env_type]
     kwargs = dict(cwd=cwd, timeout=timeout, task_id=task_id, **_resources(cc),
                   **({"image": image} if with_image else {}))
-    kwargs.update(extra(cc, kwargs))
+    kwargs.update(extra(cc, kwargs))  # extra= kwarg is not SQL; bandit pattern false positive  # nosec B610
     return cls()(**kwargs)
 
 

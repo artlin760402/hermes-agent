@@ -585,8 +585,8 @@ class OutboundGroupSession:
 
 def _ed25519_backend() -> tuple[Any, Any]:
     try:
-        from Crypto.PublicKey import ECC
-        from Crypto.Signature import eddsa
+        from Crypto.PublicKey import ECC  # pycryptodome(x) Ed25519 backend, not legacy PyCrypto; import name only  # nosec B413
+        from Crypto.Signature import eddsa  # pycryptodome(x) Ed25519 backend, not legacy PyCrypto; import name only  # nosec B413
     except ImportError:  # pycryptodomex
         from Cryptodome.PublicKey import ECC  # type: ignore[no-redef]
         from Cryptodome.Signature import eddsa  # type: ignore[no-redef]

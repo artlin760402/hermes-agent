@@ -21,7 +21,7 @@ if TYPE_CHECKING:  # aiohttp is an optional dependency of every adapter using th
 
 logger = logging.getLogger(__name__)
 
-_WILDCARD_HOSTS = frozenset({"", "0.0.0.0", "::", "*"})
+_WILDCARD_HOSTS = frozenset({"", "0.0.0.0", "::", "*"})  # wildcard literal only compared/detected here, not a bind address chosen by this code  # nosec B104
 
 
 def is_wildcard_host(host: Any) -> bool:

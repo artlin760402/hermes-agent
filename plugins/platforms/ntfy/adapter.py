@@ -143,7 +143,7 @@ class NtfyAdapter(BasePlatformAdapter):
             logger.warning("[%s] NTFY_TOPIC not configured", self.name)
             return False
         try:
-            self._http_client = httpx.AsyncClient(timeout=None)
+            self._http_client = httpx.AsyncClient(timeout=None)  # timeout=None intentional for long-lived ntfy streaming subscription  # nosec B113
             self._stream_task = asyncio.create_task(self._run_stream())
             self._mark_connected()
             logger.info("[%s] Connected — subscribing to %s/%s", self.name, self._server, self._topic)

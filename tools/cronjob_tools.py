@@ -124,7 +124,7 @@ def _api_server_base_url() -> str:
     except Exception:
         host = ""
     host = host or os.getenv("API_SERVER_HOST", "").strip()
-    if not host or host in ("0.0.0.0", "::", "*"):
+    if not host or host in ("0.0.0.0", "::", "*"):  # wildcard literal only compared/detected here, not a bind address chosen by this code  # nosec B104
         host = "127.0.0.1"
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"  # bare IPv6 literal

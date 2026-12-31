@@ -343,7 +343,7 @@ class TrajectoryCompressor:
                 self.logger.warning(
                     "trust_remote_code is on for tokenizer '%s': loading it runs code from that repository. "
                     "Only use it with a repository you trust.", self.config.tokenizer_name)
-            self.tokenizer = AutoTokenizer.from_pretrained(self.config.tokenizer_name, trust_remote_code=self.config.trust_remote_code)
+            self.tokenizer = AutoTokenizer.from_pretrained(self.config.tokenizer_name, trust_remote_code=self.config.trust_remote_code)  # operator-configured tokenizer name; trust_remote_code separately gated and warned  # nosec B615
             print(f"✅ Loaded tokenizer: {self.config.tokenizer_name}")
         except Exception as e:
             raise RuntimeError(f"Failed to load tokenizer '{self.config.tokenizer_name}': {e}")

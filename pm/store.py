@@ -248,7 +248,7 @@ def extract_tar(archive: Path | IO[bytes], dest: Path) -> None:
     real_dest = os.path.realpath(dest)
     opened = tarfile.open(archive) if isinstance(archive, (str, os.PathLike)) else tarfile.open(fileobj=archive)
     with _links_dropped_on_failure(dest), opened as tf:
-        tf.extractall(dest, filter=lambda member, path: _tar_filter(member, real_dest))  # noqa: S202 -- callable filter: _tar_filter enforces containment (data_filter plus in-tree links)
+        tf.extractall(dest, filter=lambda member, path: _tar_filter(member, real_dest))  # noqa: S202 -- callable filter: _tar_filter enforces containment (data_filter plus in-tree links)  # members validated / extraction filter enforces containment (see noqa justification)  # nosec B202
     if dropped := _drop_escaping_links(dest):
         link, real = dropped[0]
         raise tarfile.LinkOutsideDestinationError(tarfile.TarInfo(os.path.relpath(link, real_dest)), real)

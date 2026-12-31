@@ -244,7 +244,7 @@ def _maybe_open_browser(host: str, actual_port: int, open_browser: bool, initial
 
     from hermes_cli.url_utils import format_url_host
 
-    _display_host = host if host not in ("0.0.0.0", "::") else "127.0.0.1"
+    _display_host = host if host not in ("0.0.0.0", "::") else "127.0.0.1"  # wildcard literal only compared/detected here, not a bind address chosen by this code  # nosec B104
     _open_url = f"http://{format_url_host(_display_host)}:{actual_port}"
     if initial_profile:
         from urllib.parse import quote
@@ -289,7 +289,7 @@ def _announce_launch_link(state, host: str, actual_port: int, open_browser: bool
     from hermes_cli.webapp_launcher import _open, _open_privately
     from hermes_constants import get_hermes_home
 
-    origin = f"http://{format_url_host(host if host not in ('0.0.0.0', '::') else '127.0.0.1')}:{actual_port}"
+    origin = f"http://{format_url_host(host if host not in ('0.0.0.0', '::') else '127.0.0.1')}:{actual_port}"  # wildcard literal only compared/detected here, not a bind address chosen by this code  # nosec B104
     query = f"?profile={quote(initial_profile)}" if initial_profile else ""
     checked = _one_use_links_work()
     login_uid = login_session_uid(os.getpid())

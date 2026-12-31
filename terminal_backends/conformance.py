@@ -80,7 +80,7 @@ class RecordingSandboxEnvironment:
         return {"output": "4242\n" if launched else "", "returncode": 0}
 
     def get_temp_dir(self, *, scope: Scope) -> str:
-        return "/tmp"  # no-tmp: ok — the sandbox's own temp dir, never created on the host
+        return "/tmp"  # no-tmp: ok — the sandbox's own temp dir, never created on the host  # tmp path is protocol-fixed, detection-only, sandbox-side, or socket-path-length fallback (see no-tmp note where present), not a predictable host scratch file  # nosec B108
 
     def fetch_realpath(self, remote_path: str, *, scope: Scope) -> Optional[str]:
         self._record("fetch_realpath", scope, remote_path)
@@ -507,7 +507,7 @@ def check_oversized_results_stay_in_sandbox(provider: RecordingSandboxProvider, 
         assert PERSISTED_MARK not in maybe_persist_tool_result(secret * 4, "probe", "same-id", env=None, threshold=1)
         bare: list[str] = []
         unguarded = type("Unguarded", (), {  # an environment object that never went through the guard
-            "get_temp_dir": lambda self, **kw: "/tmp",  # no-tmp: ok — never created on the host
+            "get_temp_dir": lambda self, **kw: "/tmp",  # no-tmp: ok — never created on the host  # tmp path is protocol-fixed, detection-only, sandbox-side, or socket-path-length fallback (see no-tmp note where present), not a predictable host scratch file  # nosec B108
             "execute": lambda self, command, **kw: bare.append(kw.get("stdin_data") or "") or {"output": "", "returncode": 0}})()
         for foreign in (env_b, unguarded):
             assert PERSISTED_MARK not in maybe_persist_tool_result(secret * 4, "probe", "same-id", env=foreign, threshold=1)

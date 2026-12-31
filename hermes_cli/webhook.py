@@ -125,7 +125,7 @@ def _is_webhook_enabled() -> bool:
 def _get_webhook_base_url() -> str:
     wh = _get_webhook_config().get("extra", {})
     host = wh.get("host")
-    display_host = "localhost" if not host or host in {"0.0.0.0", "::"} else host
+    display_host = "localhost" if not host or host in {"0.0.0.0", "::"} else host  # wildcard literal only compared/detected here, not a bind address chosen by this code  # nosec B104
     if ":" in display_host and not display_host.startswith("["):
         display_host = f"[{display_host}]"
     return f"http://{display_host}:{wh.get('port', 8644)}"

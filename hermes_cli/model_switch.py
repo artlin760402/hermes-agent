@@ -320,7 +320,7 @@ def direct_alias_runtime_request(alias: DirectAlias) -> tuple[str, Optional[str]
 
 
 # Hosts where plaintext HTTP is not a downgrade — no network hop to intercept.
-_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})  # wildcard literal only compared/detected here, not a bind address chosen by this code  # nosec B104
 
 
 def _may_reuse_session_credential(session_base_url: str, alias_base_url: str) -> bool:

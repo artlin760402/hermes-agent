@@ -375,7 +375,7 @@ def liveness_is_proven(record: HostRecord) -> bool:
 def dial_host(record: HostRecord) -> str:
     """Address to dial for ``record``: a wildcard bind is reached over loopback."""
     host = record.host or "127.0.0.1"
-    return "127.0.0.1" if host in ("0.0.0.0", "::", "*", "") else host
+    return "127.0.0.1" if host in ("0.0.0.0", "::", "*", "") else host  # wildcard literal only compared/detected here, not a bind address chosen by this code  # nosec B104
 
 
 def probe_owner(record: HostRecord, *, timeout: float = PROBE_TIMEOUT_S) -> Optional[dict]:

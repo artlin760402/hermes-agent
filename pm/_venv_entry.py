@@ -35,7 +35,7 @@ def main() -> None:
             sys.path.insert(0, "")
         main_module = types.ModuleType("__main__")
         sys.modules["__main__"] = main_module
-        exec(compile(args[1], "<string>", "exec"), main_module.__dict__)
+        exec(compile(args[1], "<string>", "exec"), main_module.__dict__)  # executes only our own constant / operator-supplied -c code, by design  # nosec B102
     elif args[0] == "-m":
         if len(args) < 2:
             _usage()

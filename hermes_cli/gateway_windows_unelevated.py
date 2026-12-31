@@ -242,15 +242,15 @@ def exit_if_handed_to_shell(exit_diag) -> None:
     if not process_elevation():
         return
     with desktop_shell() as shell:
-        if not should_hand_to_shell(own_elevated=True, own_session=_session_of(os.getpid()), shell=shell):
-            exit_diag("gateway.elevated_start", shell=repr(shell), outcome="runs elevated: no filtered desktop shell")
+        if not should_hand_to_shell(own_elevated=True, own_session=_session_of(os.getpid()), shell=shell):  # shell= is a local variable name, not subprocess shell=True  # nosec B604
+            exit_diag("gateway.elevated_start", shell=repr(shell), outcome="runs elevated: no filtered desktop shell")  # shell= is a local variable name, not subprocess shell=True  # nosec B604
             return
         argv = [sys.executable, *sys.orig_argv[1:]]
         try:
             # health: allow PS-P05 -- this same gateway relaunched: its own home and environment
             pid = spawn_as_child_of(shell.handle, argv, cwd=os.getcwd(), env=dict(os.environ), stdio_log=_stdio_log())
         except OSError as exc:
-            exit_diag("gateway.elevated_start", shell=repr(shell), outcome=f"runs elevated: relaunch failed: {exc}")
+            exit_diag("gateway.elevated_start", shell=repr(shell), outcome=f"runs elevated: relaunch failed: {exc}")  # shell= is a local variable name, not subprocess shell=True  # nosec B604
             return
-    exit_diag("gateway.elevated_start", shell=repr(shell), outcome="relaunched unelevated", child_pid=pid)
+    exit_diag("gateway.elevated_start", shell=repr(shell), outcome="relaunched unelevated", child_pid=pid)  # shell= is a local variable name, not subprocess shell=True  # nosec B604
     sys.exit(0)

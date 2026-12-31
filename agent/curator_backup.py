@@ -492,7 +492,7 @@ def rollback(backup_id: Optional[str] = None) -> tuple[bool, str, Optional[Path]
                 for member in tf.getmembers():
                     if not (member.isfile() or member.isdir()):
                         raise tarfile.TarError(f"refusing to extract non-file member: {member.name!r}")
-                tf.extractall(str(skills))  # noqa: S202 -- members validated above: regular files and dirs only, no absolute (POSIX or Windows) or .. paths
+                tf.extractall(str(skills))  # noqa: S202 -- members validated above: regular files and dirs only, no absolute (POSIX or Windows) or .. paths  # members validated / extraction filter enforces containment (see noqa justification)  # nosec B202
     except (OSError, tarfile.TarError) as e:
         # A partial extract can leave entries the original tree never had; drop those first or the "restored" tree is skills + a slice of snapshot.
         keep = _EXCLUDE_TOP_LEVEL | {orig.name for orig, _ in moved}
