@@ -1,0 +1,32 @@
+name: Resolve PR 179940 conflict
+on:
+  push:
+    paths:
+      - '.github/workflows/resolve-pr179940.yml'
+permissions:
+  contents: write
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/update-configured-repo
+          fetch-depth: 0
+      - name: Merge upstream main, apply resolved files, push
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/NousResearch/hermes-agent.git
+          git fetch upstream main
+          git fetch origin tmp/pr179940-resolved
+          git merge upstream/main --no-edit || true
+          # apply pre-resolved version of the conflicted file
+          git checkout origin/tmp/pr179940-resolved -- hermes_cli/config.py
+          if git diff --name-only --diff-filter=U | grep .; then
+            echo "unresolved conflicts remain"; exit 1
+          fi
+          git add -A
+          git commit --no-edit -m "Merge upstream main into feat/update-configured-repo (resolve conflicts)"
+          git push origin HEAD:feat/update-configured-repo
